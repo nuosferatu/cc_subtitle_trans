@@ -1,4 +1,6 @@
-importScripts('cache.js','semantic.js','model.js');
+importScripts('cache.js','semantic.js','skills.js','model.js');
+// Load static code synchronously at worker startup. Native stays usable if Pi cannot initialize.
+try { importScripts('vendor/pi.js'); } catch { /* Report only when Pi is selected. */ }
 const revisions=new Map();
 const removing=new Set();
 const validId=id=>typeof id==='string' && /^[\w-]{11}$/.test(id);
@@ -23,7 +25,7 @@ const flights=new Set();
 const playheads=new Map();
 const laneQueue=[];
 let playing=false,playEpoch=0;
-const translationOptions={translationMode:'standard',contextCount:15,contextEnabled:true,includeTranslations:true};
+const translationOptions={translationEngine:'native',translationMode:'standard',contextCount:15,contextEnabled:true,includeTranslations:true};
 function matchRow(row,items) {
   return items.some(item=>cueId(item)===cueId(row) ||
     (!Number.isFinite(item.end) && screenMatch([row],item)) ||
@@ -52,10 +54,10 @@ async function runBatch(task,settings) {
     timeout=setTimeout(()=>{timedOut=true;controller.abort();},job?28000:25000);
     let values,partialError;
     try {
-      values=await translateRows(key,language,rows,indices,count,sourceLanguage,controller.signal,settings.includeTranslations,settings.translationMode);
+      values=await translateRows(key,language,rows,indices,count,sourceLanguage,controller.signal,settings.includeTranslations,settings.translationMode,settings.translationEngine);
     } catch (e) {
       if (controller.signal.aborted && !timedOut) return {stop:true};
-      const failure={exhausted:true,timeout:timedOut,error:timedOut?'翻译请求超时':e.message,format:!!e.format,malformed:!!e.malformed,invalidInput:!!e.invalidInput,stop:e.status===401 || e.status===402};
+      const failure={exhausted:true,timeout:timedOut,error:timedOut?'翻译请求超时':e.message,format:!!e.format,malformed:!!e.malformed,invalidInput:!!e.invalidInput,stop:!!e.unavailable || e.status===401 || e.status===402};
       task.failure=failure;
       if (!e.partial?.size) return failure;
       // Save only unambiguous ID matches. Missing rows stay eligible for retry.
@@ -287,6 +289,10 @@ async function removeVideos(ids,{translationsOnly=false,direction}={}) {
   }
 }
 chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
+  if (msg?.type==='engine-status' && sender.url===chrome.runtime.getURL('popup.html')) {
+    reply({pi:typeof CCPi!=='undefined' && typeof CCPi.translate==='function'});
+    return;
+  }
   const history=sender.url?.split('#')[0]===chrome.runtime.getURL('history.html');
   if (history && msg?.type==='retry-line') {
     retranslateLine(msg).then(reply,()=>reply({error:'字幕已变化或写入失败，请重试'}));

@@ -32,7 +32,7 @@ input[type=range]{margin:0;min-width:0;width:100%;accent-color:var(--accent)}
 .color input::-webkit-color-swatch-wrapper{padding:0}
 .color input::-webkit-color-swatch{border-radius:4px;border:1px solid #8886}
 #preferences{padding:0 14px}
-.aiGroup{display:grid;gap:8px;padding:10px 0}
+.aiGroup{display:grid;gap:6px;padding:7px 0}
 .aiGroup label{display:flex;align-items:center;gap:10px;cursor:pointer}
 .aiGroup .row label{font-weight:600}
 .aiGroup .slider{grid-template-columns:78px minmax(0,1fr) 88px 84px;min-height:0;gap:10px}
@@ -40,7 +40,7 @@ input[type=range]{margin:0;min-width:0;width:100%;accent-color:var(--accent)}
 .aiGroup label[for]:has(+ :disabled),.aiGroup label:has(:disabled),.aiGroup input[type=range]:disabled{opacity:.45;cursor:not-allowed}
 .aiGroup input:disabled{cursor:not-allowed}
 .aiGroup input:disabled+span{color:var(--muted)}
-.keyRow{display:grid;align-items:center;grid-template-columns:78px 1fr 64px;gap:10px;min-height:66px}
+.keyRow{display:grid;align-items:center;grid-template-columns:78px 1fr 64px;gap:10px;min-height:52px}
 .keyField{grid-column:2/-1;position:relative;min-width:0}
 #key{width:100%;margin:0;min-width:0;padding-right:36px}
 #revealKey{position:absolute;right:2px;top:2px;width:30px;height:28px;border-radius:5px;display:grid;place-items:center;color:var(--muted)}
@@ -57,12 +57,16 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:14px;height:14px;m
 footer .icon svg{width:18px;height:18px}
 
 form:has(#moreTab[aria-pressed=true]) .scene{display:none}
-.strategies{gap:3px}
+.strategies{gap:2px;padding:5px 0}
 .strategies strong{font-weight:600;margin-bottom:3px}
-.strategies label{display:grid;grid-template-columns:15px 67px 1fr;gap:8px;padding:7px 6px;border-radius:7px}
-.strategies label:hover{background:var(--hover)}
-.strategies label:has(:checked){background:var(--active)}
+.strategies label{display:grid;grid-template-columns:15px 67px 1fr;gap:8px;padding:5px 6px;border-radius:7px}
+.engines label:hover,.strategies label:hover{background:var(--hover)}
+.engines label:has(:checked),.strategies label:has(:checked){background:var(--active)}
 .strategies label:has(:checked) span{color:var(--link);font-weight:600}
-.strategies input{margin:0;width:15px;height:15px;accent-color:var(--accent);cursor:pointer}
-.strategies small{font-size:12px;color:var(--muted)}
+.engines input,.strategies input{margin:0;width:15px;height:15px;accent-color:var(--accent);cursor:pointer}
+.engines small,.strategies small{font-size:12px;color:var(--muted)}
 .strategies>small{margin-top:4px}
+.engines{grid-template-columns:80px 1fr 1fr;align-items:center;padding:5px 0}
+.engines label{border-radius:7px;gap:7px;padding:7px 6px}
+.engines label:has(:checked){color:var(--link)}
+.engines strong{font-weight:600}

@@ -55,6 +55,11 @@
 <path class="closed" d="M2 10q10 12 20 0M5 13l-2 3m6-1-1 3.5m7-3.5 1 3.5m3-5.5 2 3"/>
 <path class="open" d="M2 12Q12 -2 22 12Q12 26 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0"/>
 </svg></button></div></div>
+<div class="aiGroup engines" role="radiogroup" aria-labelledby="engineTitle">
+<strong id="engineTitle">翻译引擎</strong>
+<label><input id="engineNative" type="radio" name="translationEngine" value="native" checked>Native<small>直接请求</small></label>
+<label><input id="enginePi" type="radio" name="translationEngine" value="pi">Pi<small id="piInfo">单轮 Agent</small></label>
+</div>
 <div class="aiGroup strategies" role="radiogroup" aria-labelledby="strategyTitle">
 <strong id="strategyTitle">翻译方案</strong>
 <label><input type="radio" name="translationMode" id="modeStandard" value="standard" checked><span>语义编排</span><small>结合时长和原文长度，平衡断句与阅读节奏</small></label>

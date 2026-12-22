@@ -7,9 +7,21 @@ import {join} from 'node:path';
 import {once} from 'node:events';
 const source=name=>readFileSync(new URL('extension/'+name,import.meta.url),'utf8');
 const directory=mkdtempSync(join(tmpdir(),'cc-fixture-'));
-let finish;
+let finish,finishPi;
+const piResult=new Promise(resolve=>finishPi=resolve);
 const result=new Promise(resolve=>finish=resolve);
 const server=createServer((request,response)=>{
+  if(request.url.startsWith('/pi-result?')){
+    response.end('ok');
+    finishPi(decodeURIComponent(request.url.split('?')[1]));
+    return;
+  }
+  if(['/pi-test.js','/vendor/pi.js','/semantic.js','/skills.js','/model.js'].includes(request.url)){
+    response.setHeader('Content-Security-Policy',"script-src 'self'; connect-src 'self'");
+    response.setHeader('Content-Type','application/javascript');
+    response.end(request.url==='/pi-test.js'?readFileSync(new URL('pi-test.js',import.meta.url)):source(request.url.slice(1)));
+    return;
+  }
   if(request.url.startsWith('/result?')){
     response.end('ok');
     finish(decodeURIComponent(request.url.slice(8)));
@@ -32,6 +44,7 @@ const server=createServer((request,response)=>{
 <script>
 const check=(ok,why)=>{if(!ok)throw Error(why)};
 const report=msg=>fetch('/result?'+encodeURIComponent(msg));
+navigator.serviceWorker.register('/pi-test.js').catch(e=>report('FAIL Pi '+e.message));
 window.onerror=msg=>report('FAIL '+msg);
 window.onunhandledrejection=e=>report('FAIL '+e.reason);
 </script><script>
@@ -44,6 +57,7 @@ ${source('cache.js')}
 const requests=[];
 let modelTest='',wire=[];
 const wireTranslate=(function(fetch){
+${source('skills.js')}
 ${source('model.js')}
 return translateRows;
 })(async(url,options)=>{
@@ -57,11 +71,11 @@ return translateRows;
 });
 let hold,manualHold,manualSignal,partialOnce;
 let contextOptions={},receivedContext;
-async function translateRows(key,language,rows,indices,count,source,signal,includeTranslations,mode) {
- receivedContext=[count,includeTranslations,mode];
+async function translateRows(key,language,rows,indices,count,source,signal,includeTranslations,mode,engine) {
+ receivedContext=[count,includeTranslations,mode,engine];
  check(key==='fake','key');
  requests.push(indices.length);
- if (modelTest) return wireTranslate(key,language,rows,indices,count,source,signal,includeTranslations,mode);
+ if (modelTest) return wireTranslate(key,language,rows,indices,count,source,signal,includeTranslations,mode,engine);
  if(partialOnce) {
    partialOnce=false;
    throw Object.assign(Error('译文缺失'),{format:true,partial:new Map([[indices[0],'保留译文']])});
@@ -249,10 +263,10 @@ check(hydrated.cached.length===1 && hydrated.cached[0][0]===0 && requests.length
 language='English';
 check((await api.runtime.sendMessage(input)).stop && requests.length===6,'same language blocked');
 language='한국어';
-contextOptions={contextEnabled:false,contextCount:17,translationMode:"skills"};
+contextOptions={contextEnabled:false,contextCount:17,translationMode:"skills",translationEngine:"pi"};
 await api.runtime.sendMessage({...input,rows:[row]});
 check(requests.length===7,'language isolation');
-check(receivedContext[0]===0 && receivedContext[2]==='skills','playback strategy');
+check(receivedContext[0]===0 && receivedContext[2]==='skills' && receivedContext[3]==='pi','playback strategy');
 contextOptions={contextEnabled:true,contextCount:17,includeTranslations:false};
 const live={type:'translate',videoId:input.videoId,title:'Sample',text:'live',start:100};
 check((await api.runtime.sendMessage(live)).translation==='译live','live');
@@ -309,7 +323,7 @@ const resumeFrom=requests.length;
 contextOptions={enabled:false,translationMode:"minimal"};
 await historyMessage('manual-start');
 await until(()=>!sessionStore.manualJobs.length,'finish manual while playback disabled');
-check(receivedContext[2]==='minimal','manual strategy');
+check(receivedContext[2]==='minimal' && receivedContext[3]==='native','manual strategy');
 check(requests.slice(resumeFrom).join(',')==='40,12','resume missing rows only');
 check((await readSession(bulkKey)).rows.every(r=>r.translation),'all manual rows saved');
 const partial={...bulk,videoId:'testVIDEO05',complete:false,track:'live',rows:[{start:50,text:'Line 0',translation:'保留'}]};
@@ -562,10 +576,10 @@ await oneButton().onclick();
 check((await readSession(retryKey)).rows[1].translation==='原有译文' && oneButton().parentNode.querySelector('output').textContent,'failure retains old value');
 modelTest='';
 hold=true;
-contextOptions={translationMode:"skills"};
+contextOptions={translationMode:"skills",translationEngine:"pi"};
 const pendingRetry=oneButton().onclick();
 await until(()=>typeof hold==='function','retry request');
-check(receivedContext[2]==='skills','single-line strategy');
+check(receivedContext[2]==='skills' && receivedContext[3]==='pi','single-line strategy');
 check(oneButton().disabled,'disable duplicate retry');
 check(!oneButton().closest('section').matches(':hover') && getComputedStyle(oneButton()).opacity==='1','busy retry stays visible without hover');
 if (matchMedia('(prefers-reduced-motion:no-preference)').matches)
@@ -605,8 +619,10 @@ panel.getElementById('stylePanel').hidden=true;
 panel.getElementById('preferences').hidden=false;
 panel.getElementById('preferences').inert=false;
 panel.getElementById('moreTab').setAttribute('aria-pressed','true');
+panel.getElementById('enginePi').click();
+check(panel.getElementById('enginePi').checked && !panel.getElementById('engineNative').checked,'Pi radio group');
 panel.getElementById('modeSkills').click();
-check(panel.querySelectorAll('input[type=radio]:checked').length===1 && panel.getElementById('modeSkills').checked,'strategy radio group');
+check(panel.querySelectorAll('.strategies input:checked').length===1 && panel.getElementById('modeSkills').checked,'strategy radio group');
 check(panel.body.scrollWidth<=476 && panel.body.scrollHeight<=600,'AI popup overflow '+panel.body.scrollWidth+'x'+panel.body.scrollHeight);
 report('BROWSER_TEST_PASS');
 })(api,fn=>{run=fn});
@@ -621,6 +637,9 @@ const browser=spawn(executable,['--headless','--disable-extensions','--disable-b
 try {
  const status=await Promise.race([result,once(browser,'exit').then(()=> 'Chrome closed')]);
  if(status!=='BROWSER_TEST_PASS')throw Error(status);
+ const piStatus=await Promise.race([piResult,once(browser,'exit').then(()=> 'Pi worker timed out')]);
+ if(piStatus!=='ok')throw Error(piStatus);
+ console.log('Pi worker, prompt parity, streaming, retry limit, cancellation and API errors PASS');
  console.log('Chrome capture, cache, playback/manual sharing, stop, resume, recovery and history multi-select PASS');
 } finally {
  browser.kill();

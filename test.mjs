@@ -216,7 +216,7 @@ console.log('Wake, lost messages, manual restart and deletion pause PASS');
 let saved = {}, closed = 0;
 const opened=[];
 const popupChrome = {
-  runtime:{getURL:path=>'extension://'+path,sendMessage:async()=>({ok:opened.length>0})},
+  runtime:{getURL:path=>'extension://'+path,sendMessage:async msg=>msg.type==='engine-status'?{pi:true}:{ok:opened.length>0}},
   tabs:{create:async opts=>opened.push(opts)},
   storage:{session:{get:async()=>({})},onChanged:{addListener(){}},local:{get:async defaults=>({...defaults,...saved}),set:async data=>{Object.assign(saved,data);}}}
 };
@@ -438,16 +438,27 @@ ai.includeTranslations.checked=true;
 await ai.includeTranslations.onchange();
 assert.equal(ai.resetAI.hidden,true);
 assert.equal(ai.modeStandard.checked,true);
+assert.equal(ai.engineNative.checked,true);
+assert.equal(ai.enginePi.checked,false);
+assert.equal(ai.enginePi.disabled,false);
+ai.enginePi.checked=true;
+await ai.enginePi.onchange();
+assert.equal(saved.translationEngine,'pi');
 ai.modeSkills.checked=true;
 await ai.modeSkills.onchange();
 assert.equal(saved.translationMode,'skills');
 const alternate=await popup();
 assert.equal(alternate.modeSkills.checked,true);
+assert.equal(alternate.enginePi.checked,true);
+assert.equal(alternate.engineNative.checked,false);
 assert.equal(alternate.modeStandard.checked,false);
 alternate.modeMinimal.checked=true;
 await alternate.modeMinimal.onchange();
 await alternate.resetAI.onclick();
 assert.equal(saved.translationMode,'minimal');
+assert.equal(saved.translationEngine,'pi');
+saved.translationEngine='unknown';
+assert.equal((await popup()).engineNative.checked,true);
 assert.equal((await popup()).modeMinimal.checked,true);
 saved.translationMode='unknown';
 assert.equal((await popup()).modeStandard.checked,true);
@@ -770,7 +781,7 @@ assert.equal(dispatched,2);
 console.log('Timeline, prefetch, seek, full speed and fallback PASS');
 
 
-const model=vm.runInNewContext(read('semantic.js')+'\n'+read('model.js')+'\n({promptRows,translateRows,parseTranslations})',{
+const model=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\n({promptRows,translateRows,parseTranslations})',{
   AbortSignal,fetch:async (url,options)=>{
     assert.equal(url,'https://api.deepseek.com/chat/completions');
     assert.equal(options.headers.Authorization,'Bearer fake');
@@ -791,7 +802,7 @@ assert.equal(model.promptRows(rows,[20,21],0).reference.length,0);
 assert.equal((await model.translateRows('fake','简体中文',rows,[3,4],2,'English')).get(3),'译3');
 const unusual='he said "hello"\nC:\\folder {test}';
 let reason='stop';
-const probe=vm.runInNewContext(read('semantic.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,fetch:async(url,options)=>{
+const probe=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,fetch:async(url,options)=>{
   assert.equal(JSON.parse(JSON.parse(options.body).messages[1].content).groups[0].cues[0].text,unusual);
   return {ok:true,json:async()=>({choices:[{finish_reason:reason,message:{content:'{"translations":[{"id":0,"text":"成功"}]}'}}]})};
 }});
@@ -853,7 +864,7 @@ const allIds=exampleRows.map((_,i)=>i);
 const exampleTranslations=['我真正想做的','是创造一个世界','让玩家能够沉浸其中。',
   '我认为这款游戏','如此成功的原因','在于它的关卡设计。','而这就是','我今天想谈的内容。'];
 let modelCalls=[],replyMode='valid';
-const semanticTest=vm.runInNewContext(read('semantic.js')+'\n'+read('model.js')+
+const semanticTest=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+
  '\n({ccSemantic,translateRows})',{AbortSignal,fetch:async(url,options)=>{
    const {messages}=JSON.parse(options.body);
    const input=JSON.parse(messages[1].content);

@@ -5,3 +5,5 @@
 .env.*
 *.pem
 *.key
+
+/tools/pi/node_modules/

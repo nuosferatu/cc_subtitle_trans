@@ -43,6 +43,12 @@
 - 自动宽度取原文和译文中较宽的一行，翻译前使用“翻译中...”占位。达到播放器宽度的 90% 后，较长的行自动换行。固定宽度可调 40%～90%，首页可预览。
 - 选择顶部或底部后，可设置 0～500 像素的偏移，默认从底部偏移 20 像素。顶部固定从上边缘计算距离。底部自动避让开启时，从可见的播放器控制条边缘计算距离。关闭时从播放器边缘计算，空间不足时会限制偏移。
 
+## 翻译引擎
+
+在「AI」中可以独立选择引擎和翻译方案。默认使用 Native，通过普通 HTTP 请求直接获取 DeepSeek 的完整回复。Pi 使用内置的 Pi Agent Core 和 Pi AI，接收 DeepSeek 的流式回复，收齐后再校验并显示。两种引擎使用同一模型、同一 API Key 和同一套翻译记录，安装时无需 Node.js 或本地服务。
+
+Pi 每次只运行一轮，不启用工具调用，也不保留额外的聊天历史。SDK 内部重试已关闭，由插件统一控制最多一次重试。切换引擎不清空缓存，也不会中断已发出的请求。Pi 加载失败时可以手动切回 Native。
+
 ## 翻译方案
 
 在「AI」中切换方案会即时保存，从下一次请求开始生效。正在翻译的批次及其重试沿用原方案。三种方案都直连 DeepSeek，共用字幕分组、上下文、输出校验和重试上限。
@@ -51,7 +57,7 @@
 - **Skill 规则**参考 [srt-subtitle-translator](https://github.com/OUBIGFA/skills/tree/main/srt-subtitle-translator) 和 [subtranslate-skill](https://github.com/V9EQ/subtranslate-skill)，重点检查相邻短语、术语和口语表达。插件只使用提炼的提示词，不运行外部脚本。
 - **极简提示**只要求整体翻译、按原编号分配译文，减少对措辞和断句的干预。
 
-切换保留已有缓存。可在翻译记录中单句重译，成功后会替换该条旧译文。单句重译只测试这一条，跨行编排需要用尚未翻译的连续字幕观察。重置上下文和预翻译不会改动方案或密钥。
+切换保留已有缓存。可在翻译记录中单句重译，成功后会替换该条旧译文。单句重译只测试这一条，跨行编排需要用尚未翻译的连续字幕观察。重置上下文和预翻译不会改动引擎、方案或密钥。
 
 ## 字幕和会话
 
@@ -87,3 +93,17 @@
 ## 开发验证
 
 在源码目录运行 `node test.mjs` 和 `node browser-test.mjs`。后者使用隔离的 Chrome 临时配置，可用环境变量 CHROME_BIN 指定 Chrome 路径。两组测试均无付费调用。
+
+
+### 重新构建 Pi 和 Skill 规则
+
+发布包已带构建产物。仅在修改 SDK 或提示词时需要在源码目录执行以下命令，构建环境使用 Node.js 22.19 或更高版本。
+
+```sh
+npm ci --prefix tools/pi --ignore-scripts
+npm run build --prefix tools/pi
+node test.mjs
+node browser-test.mjs
+```
+
+`tools/pi/engine.js` 只引入 DeepSeek 模型目录、OpenAI 兼容的传输模块和 Agent 循环。构建生成 `extension/vendor/pi.js` 以及许可声明。两份本地编写的 `tools/pi/skills/*/SKILL.md` 在构建时转成 `extension/skills.js`，仅在选择「Skill 规则」时一同使用。两个引擎共享这些指令，不会自动扫描、下载或执行第三方 Skill。浏览器测试通过模拟流式响应验证请求内容、取消和重试，不会向 DeepSeek 发送数据。

@@ -1,0 +1,11 @@
+{
+  "name": "cc-pi-build",
+  "private": true,
+  "type": "module",
+  "scripts": {"build": "node build.mjs"},
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "esbuild": "0.28.2"
+  }
+}

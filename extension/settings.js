@@ -62,19 +62,27 @@ pref('fullSpeed').onchange=()=>{
 };
 pref('includeTranslations').onchange=()=>savePreference({includeTranslations:pref('includeTranslations').checked});
 // Mode is independent of the context/preload reset, just like the API key.
+const engines={native:pref('engineNative'),pi:pref('enginePi')};
 const modes={standard:pref('modeStandard'),skills:pref('modeSkills'),minimal:pref('modeMinimal')};
-for (const [mode,radio] of Object.entries(modes)) {
-  radio.onchange=()=>radio.checked && savePreference({translationMode:mode});
+const choices={translationEngine:engines,translationMode:modes};
+for (const [name,options] of Object.entries(choices)) {
+  for (const [value,radio] of Object.entries(options))
+    radio.onchange=()=>radio.checked && savePreference({[name]:value});
 }
 async function loadPreferences() {
   if (!settingsForm.inert) return;
   try {
-    const [s,key]=await Promise.all([
-      chrome.storage.local.get({...aiDefaults,translationMode:'standard'}),readKey()
+    const [s,key,status]=await Promise.all([
+      chrome.storage.local.get({...aiDefaults,translationMode:'standard',translationEngine:'native'}),readKey(),
+      chrome.runtime.sendMessage({type:'engine-status'}).catch(()=>null)
     ]);
     pref('key').value=key||'';
-    const chosen=Object.hasOwn(modes,s.translationMode)?s.translationMode:'standard';
-    for (const [mode,radio] of Object.entries(modes)) radio.checked=mode===chosen;
+    engines.pi.disabled=status?.pi!==true;
+    if (engines.pi.disabled) pref('piInfo').textContent='未加载';
+    for (const [name,options] of Object.entries(choices)) {
+      const chosen=Object.hasOwn(options,s[name])?s[name]:Object.keys(options)[0];
+      for (const [value,radio] of Object.entries(options)) radio.checked=value===chosen;
+    }
     settingsForm.inert=false;
     displayAISettings(s);
   } catch { feedback.textContent='读取设置失败，请重新打开设置'; }

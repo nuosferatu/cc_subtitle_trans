@@ -70,13 +70,7 @@ function parseTranslations(content,groups) {
 // Strategies only change translation guidance. Data, output contract and retry budget stay identical.
 function translationGuidance(mode) {
   if (mode==='minimal') return 'Translate each group as a whole, then divide the translation among its cues. ';
-  if (mode==='skills') return [
-    'Read the speech across cue boundaries. Identify broken words, dangling modifiers, split phrases and changes of speaker before translating.',
-    'Translate the whole thought in spoken register. Retain negation, uncertainty, quantities, actions and their order. Do not guess missing details or complete interrupted speech.',
-    'Use reference translations to keep names and terminology stable. Preserve literal identifiers and commands. Interpret repeated words in their own context.',
-    'Fit the translation back to the original cues. Keep a good break; repair an awkward one by moving only the dependent words within the group.',
-    'Review the end and start of each neighboring pair together, including group edges. Avoid repeating an idea from the previous cue or bringing a later action forward. '
-  ].join(' ');
+  if (mode==='skills') return ccSubtitleSkills.join(' ')+' ';
   return 'Read each group as continuous speech, possibly multiple sentences or fragments. First compose a fluent translation of its entire meaning, then redistribute it across the original timings. '+
       'Do not translate cues independently. Preserve all meaning once, with consistent terms and smooth transitions to adjacent groups and existing translations. Never invent an ending or repeat content from context. '+
       'Check both sides of each boundary. Keep natural phrase breaks and the order in which ideas are spoken. Prefer sentence endings when timing permits. Keep names, idioms and short verb-object phrases together. '+
@@ -85,7 +79,7 @@ function translationGuidance(mode) {
       'Use duration_ms and source characters to balance reading speed. Longer display times allow more text. Prefer natural breaks over equal lengths. Allow local reordering while staying synchronized with speech. ';
 }
 
-async function requestTranslations(key,language,rows,groups,count,sourceLanguage,signal,includeTranslations,feedback,mode) {
+async function requestTranslations(key,language,rows,groups,count,sourceLanguage,signal,includeTranslations,feedback,mode,engine) {
   const indices=groups.flat();
   const input=subtitleInput(rows,groups,count,includeTranslations);
   const example={translations:indices.map(id=>({id,text:'...'}))};
@@ -100,42 +94,60 @@ async function requestTranslations(key,language,rows,groups,count,sourceLanguage
   ];
   if (feedback) messages.push({role:'user',content:'Correct the previous failure: '+feedback+
     '. Regenerate only the groups listed above. Check every required_lines count and all IDs.'});
+  const maxTokens=Math.min(16384,1024+indices.reduce((n,i)=>n+rows[i].text.length*4+32,0));
+  const result=engine==='pi'
+    ? await piCompletion({messages,key,maxTokens,signal})
+    : await nativeCompletion({messages,key,maxTokens,signal});
+  if (result.reason==='length') throw responseFormatError('译文过长，返回内容被截断');
+  return parseTranslations(result.content,groups);
+}
+
+function providerError(status) {
+  const message=({401:'请检查 DeepSeek API Key',402:'DeepSeek 余额不足',
+    429:'DeepSeek 请求过于频繁'})[status] || 'DeepSeek 请求失败 '+status;
+  return Object.assign(Error(message),{status});
+}
+
+async function piCompletion(options) {
+  if (typeof CCPi==='undefined') throw Object.assign(Error('Pi 引擎未加载，请更新插件或选择 Native'),{unavailable:true});
+  const result=await CCPi.translate(options);
+  if (result.status>=400) throw providerError(result.status);
+  if (result.reason==='aborted' || options.signal.aborted) throw Error('翻译已取消');
+  if (!['stop','length'].includes(result.reason)) throw Error('Pi 未能完成 DeepSeek 请求');
+  return result;
+}
+
+async function nativeCompletion({messages,key,maxTokens,signal}) {
   let response;
   try {
     response=await fetch('https://api.deepseek.com/chat/completions',{
       method:'POST',redirect:'error',credentials:'omit',signal,
       headers:{'Content-Type':'application/json',Authorization:'Bearer '+key},
       body:JSON.stringify({model:'deepseek-flash',thinking:{type:'disabled'},messages,
-        response_format:{type:'json_object'},max_tokens:Math.min(16384,1024+indices.reduce((n,i)=>n+rows[i].text.length*4+32,0)),stream:false})
+        response_format:{type:'json_object'},max_tokens:maxTokens,stream:false})
     });
   } catch { throw Error('DeepSeek 连接失败，请检查网络'); }
-  if (!response.ok) {
-    const status=response.status;
-    const message=({401:'请检查 DeepSeek API Key',402:'DeepSeek 余额不足',
-      429:'DeepSeek 请求过于频繁'})[status] || 'DeepSeek 请求失败 '+status;
-    throw Object.assign(Error(message),{status});
-  }
+  if (!response.ok) throw providerError(response.status);
   let data;
   try { data=await response.json(); }
   catch { throw formatError('DeepSeek 响应不是有效的 JSON'); }
   const choice=data?.choices?.[0];
-  if (choice?.finish_reason==='length') throw responseFormatError('译文过长，返回内容被截断');
-  return parseTranslations(choice?.message?.content,groups);
+  return {reason:choice?.finish_reason,content:choice?.message?.content};
 }
 
 // One retry budget for the entire operation, including JSON and alignment failures.
-async function translateRows(key,language,rows,indices,count,sourceLanguage='English',signal=AbortSignal.timeout(25000),includeTranslations=true,mode='standard') {
+async function translateRows(key,language,rows,indices,count,sourceLanguage='English',signal=AbortSignal.timeout(25000),includeTranslations=true,mode='standard',engine='native') {
   if (indices.some(i=>typeof rows[i]?.text!=='string' || !rows[i].text.trim()))
     throw Object.assign(Error('原文字幕为空或无效'),{invalidInput:true});
   let groups=ccSemantic.groups(rows,indices),feedback='';
   const saved=new Map();
   for (let attempt=0;attempt<2;attempt++) {
     try {
-      const values=await requestTranslations(key,language,rows,groups,count,sourceLanguage,signal,includeTranslations,feedback,mode);
+      const values=await requestTranslations(key,language,rows,groups,count,sourceLanguage,signal,includeTranslations,feedback,mode,engine);
       return new Map([...saved,...values]);
     } catch (e) {
       for (const [id,text] of e.partial||[]) saved.set(id,text);
-      if (attempt || signal.aborted || (e.status && e.status<500 && e.status!==408)) {
+      if (attempt || e.unavailable || signal.aborted || (e.status && e.status<500 && e.status!==408)) {
         if (saved.size) e.partial=saved;
         throw e;
       }
