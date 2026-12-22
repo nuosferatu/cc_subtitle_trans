@@ -1,5 +1,21 @@
 # CC 字幕翻译 1.0
 
+在 YouTube 上同时查看 CC 原文和 DeepSeek 译文。可以提前翻译后续字幕，也可以在翻译记录中找到某一句，单独重译或跳回视频播放。
+
+## 界面预览
+
+<p align="center">
+  <img src="docs/screenshots/style.jpg" width="32%" align="top" alt="字幕样式与双语预览">
+  <img src="docs/screenshots/layout.jpg" width="32%" align="top" alt="字幕宽度、位置和播放器控件避让">
+  <img src="docs/screenshots/ai.jpg" width="32%" align="top" alt="DeepSeek 上下文和预翻译设置">
+</p>
+
+在翻译记录里按视频浏览双语字幕，点击时间戳即可从对应位置播放。
+
+![翻译记录、视频列表和带时间戳的双语字幕](docs/screenshots/history.jpg)
+
+## 安装与使用
+
 解压后，在 Chrome 的 chrome://extensions 开启开发者模式，点击“加载已解压的扩展程序”，选择含 manifest.json 的 extension 文件夹。升级时保留原扩展，在原目录更新并点击重新加载，扩展会尝试重新连接已打开的 YouTube 页面。不要先卸载，卸载会删除本地记录。
 
 插件使用 manifest.json 中的固定公钥，扩展 ID 为 lkmelohkdeddenohelggiloombdiplpk。请保留该公钥。
