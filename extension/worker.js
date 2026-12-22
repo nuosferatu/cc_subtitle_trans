@@ -1,0 +1,359 @@
+importScripts('cache.js','model.js');
+const revisions=new Map();
+const removing=new Set();
+const validId=id=>typeof id==='string' && /^[\w-]{11}$/.test(id);
+const validText=text=>typeof text==='string' && text.trim() && text.length<=1500;
+const validCue=c=>Number.isFinite(c?.start) && c.start>=0 && Number.isFinite(c.end) &&
+  c.end>c.start && validText(c.text);
+function validRequest(m) {
+  if (!validId(m?.videoId) || typeof m.title!=='string' || m.title.length>150) return false;
+  if (m.type==='translate') return validText(m.text) && Number.isFinite(m.start) && m.start>=0;
+  return m.type==='batch' && typeof m.track==='string' && m.track.length<=300 &&
+    Array.isArray(m.items) && m.items.length>0 && m.items.length<=20 && m.items.every(validCue) &&
+    (!m.rows || (Array.isArray(m.rows) && m.rows.length<=50000 && m.rows.every(validCue)));
+}
+// Serialize short database changes only. Never hold this lock during network I/O.
+let writes=Promise.resolve();
+function locked(fn) {
+  const next=writes.then(fn);
+  writes=next.catch(()=>{});
+  return next;
+}
+const flights=new Set();
+const playheads=new Map();
+const laneQueue=[];
+let playing=false,playEpoch=0;
+const translationOptions={contextCount:15,contextEnabled:true,includeTranslations:true};
+function matchRow(row,items) {
+  return items.some(item=>cueId(item)===cueId(row) ||
+    (!Number.isFinite(item.end) && screenMatch([row],item)) ||
+    (!Number.isFinite(row.end) && screenMatch([item],row)));
+}
+function owner(session,row) {
+  const id=JSON.stringify(sessionKey(session));
+  return [...flights].find(f=>f.id===id && matchRow(row,f.items));
+}
+function reserve(session,indices,job,stale) {
+  const task={id:JSON.stringify(sessionKey(session)),videoId:session.videoId,job,stale,
+    session,indices,items:indices.map(i=>session.rows[i]),controller:new AbortController()};
+  task.done=new Promise(resolve=>task.release=resolve);
+  flights.add(task);
+  return task;
+}
+async function runBatch(task,settings) {
+  const {session,indices,controller,job,stale}=task;
+  const {language,sourceLanguage,rows}=session;
+  let timeout;
+  try {
+    const key=await readKey();
+    if (stale()) return {stop:true};
+    if (!key) return {stop:true,error:'请在插件中填写 DeepSeek API Key'};
+    const count=settings.contextEnabled ? Math.max(0,Math.min(50,settings.contextCount)) : 0;
+    timeout=setTimeout(()=>controller.abort(),job?28000:25000);
+    let values,partialError;
+    try {
+      values=await translateRows(key,language,rows,indices,count,sourceLanguage,controller.signal,settings.includeTranslations);
+    } catch (e) {
+      if (controller.signal.aborted) return {error:'翻译请求超时',timeout:true};
+      const failure={error:e.message,format:!!e.format,malformed:!!e.malformed,invalidInput:!!e.invalidInput,stop:e.status===401 || e.status===402};
+      if (!e.partial?.size) return failure;
+      // Save only unambiguous ID matches. Missing rows stay eligible for retry.
+      values=e.partial;
+      partialError=failure;
+    }
+    if (stale()) return {stop:true};
+    if (controller.signal.aborted) return {error:'翻译请求超时',timeout:true};
+    return await locked(async()=>{
+      const latest=await readSession(sessionKey(session));
+      if (!latest || stale()) return {stop:true};
+      // Playback can insert rows or replace screen samples while a manual batch runs.
+      const byId=new Map(latest.rows.map(row=>[cueId(row),row]));
+      for (const [i,value] of values) {
+        const row=task.replace ? latest.rows.find(r=>r.start===rows[i].start && r.text===rows[i].text)
+          : byId.get(cueId(rows[i])) || screenMatch(latest.rows,rows[i]);
+        if (!row) throw Error('字幕已变化，请重试');
+        if (task.replace) row.translation=value;
+        else row.translation ||= value;
+        rows[i].translation=row.translation;
+      }
+      await saveSession(latest);
+      if (job) job.done=latest.rows.filter(r=>r.translation).length;
+      return partialError || {ok:true};
+    });
+  } finally {
+    clearTimeout(timeout);
+    flights.delete(task);
+    task.release();
+  }
+}
+async function retranslateLine({id,start,text}) {
+  if (typeof id!=='string' || id.length>500 || !Number.isFinite(start) || !validText(text)) return {error:'字幕无效'};
+  const key=JSON.parse(id);
+  if (!Array.isArray(key) || !validId(key[0])) return {error:'记录无效'};
+  const videoId=key[0];
+  const settings=await chrome.storage.local.get(translationOptions);
+  const plan=await locked(async()=>{
+    const session=await readSession(key);
+    if (!session || JSON.stringify(sessionKey(session))!==id || clearingJob(videoId,id))
+      return {error:'记录已变化，请刷新'};
+    if (selectedSource(session.sourceLanguage)===canonicalLanguage(session.language))
+      return {error:'原文与译文语言相同'};
+    const i=session.rows.findIndex(r=>r.start===start && r.text===text);
+    if (i<0) return {error:'字幕已变化，请刷新'};
+    if (owner(session,session.rows[i])) return {error:'这一句正在翻译，请稍后重试'};
+    const task=reserve(session,[i],null,()=>clearingJob(videoId,id) || task.controller.signal.aborted);
+    task.replace=true;
+    return {task,i};
+  });
+  if (!plan.task) return plan;
+  const result=await runBatch(plan.task,settings);
+  if (!result.ok) return result;
+  // Update a matching player's in-memory copy without starting playback translation.
+  try {
+    const prefs=await chrome.storage.local.get({language:'简体中文',sourceLanguage:'English'});
+    if (JSON.stringify(sessionKey({videoId,...prefs}))===id) {
+      const tabs=await chrome.tabs.query({url:'https://www.youtube.com/*'});
+      const message={type:'line-updated',videoId,start,text,translation:plan.task.session.rows[plan.i].translation};
+      await Promise.allSettled(tabs.filter(t=>t.id!=null).map(t=>chrome.tabs.sendMessage(t.id,message)));
+    }
+  } catch { /* The new translation was already persisted. */ }
+  return result;
+}
+async function preparePlayback(msg,stale) {
+  const {videoId,title}=msg;
+  const settings=await chrome.storage.local.get({
+    enabled:false,language:'简体中文',sourceLanguage:'English',...translationOptions
+  });
+  const {enabled,language:target,sourceLanguage:source}=settings;
+  if (!enabled || stale()) return {stop:true};
+  const language=canonicalLanguage(target),sourceLanguage=selectedSource(source);
+  if (sourceLanguage===language) return {stop:true};
+  const timed=msg.type==='batch';
+  const track=timed?msg.track:'live';
+  const meta={videoId,track,language,sourceLanguage};
+  let session=await readSession(sessionKey(meta)) || {...meta,rows:[],complete:false};
+  let dirty=session.title!==title;
+  session.title=title;
+  if (timed && msg.rows) {
+    const timeline={...meta,title,updated:Date.now(),complete:true,
+      rows:msg.rows.map(({start,end,text})=>({start,end,text}))};
+    session=combineSessions(timeline,session);
+    dirty=true;
+  }
+  const position=timed?msg.playhead:msg.start;
+  if (Number.isFinite(position)) {
+    const id=JSON.stringify(sessionKey(session));
+    playheads.set(id,{position,time:Date.now()});
+    if (playheads.size>32) playheads.delete(playheads.keys().next().value);
+  }
+  const {rows}=session;
+  let indices,byCue;
+  if (timed) {
+    byCue=new Map(rows.map((c,i)=>[cueId(c),i]));
+    indices=msg.items.map(c=>byCue.get(cueId(c)));
+    if (indices.some(i=>i===undefined)) return {reload:true};
+  } else {
+    const match=screenMatch(rows,msg);
+    let i=match?rows.indexOf(match):-1;
+    if (i<0) {
+      i=rows.findIndex(c=>c.start>msg.start);
+      if (i<0) i=rows.length;
+      rows.splice(i,0,{start:msg.start,text:msg.text,screen:true});
+      dirty=true;
+    }
+    indices=[i];
+  }
+  if (stale()) return {stop:true};
+  if (dirty) await saveSession(session);
+  if (timed && msg.hydrate && msg.rows) {
+    const cached=[];
+    msg.rows.forEach((cue,i)=>{
+      const value=rows[byCue.get(cueId(cue))]?.translation;
+      if (value) cached.push([i,value]);
+    });
+    if (cached.length) return {cached};
+  }
+  const missing=[...new Set(indices.filter(i=>!rows[i].translation))];
+  if (missing.length) {
+    const shared=missing.map(i=>owner(session,rows[i])).find(Boolean);
+    if (shared) return {wait:shared.done};
+    return {task:reserve(session,missing,null,stale),settings,indices};
+  }
+  return playbackResult(msg,session,indices);
+}
+function playbackResult(msg,session,indices) {
+  const values=indices.map(i=>session.rows[i].translation);
+  return msg.type==='batch'?{translations:values}:{translation:values[0]};
+}
+function enqueue(msg) {
+  if (removing.has(msg.videoId)) return Promise.resolve({stop:true});
+  const id=msg.videoId,revision=revisions.get(id),epoch=playEpoch;
+  const stale=()=>epoch!==playEpoch || removing.has(id) || revisions.get(id)!==revision;
+  return new Promise(resolve=>{
+    const item={msg,resolve,stale,priority:msg.type==='translate'||msg.urgent?0:1};
+    laneQueue.push(item);
+    void pumpPlayback();
+  });
+}
+async function pumpPlayback() {
+  if (playing) return;
+  playing=true;
+  try {
+    while (laneQueue.length) {
+      laneQueue.sort((a,b)=>a.priority-b.priority);
+      const item=laneQueue.shift();
+      const {msg,resolve,stale}=item;
+      try {
+        if (stale()) {resolve({stop:true});continue;}
+        const plan=await locked(()=>preparePlayback(msg,stale));
+        if (plan.wait) {
+          // A shared manual request must not block unrelated urgent playback.
+          plan.wait.then(()=>{laneQueue.push(item);void pumpPlayback();});
+        } else if (plan.task) {
+          const result=await runBatch(plan.task,plan.settings);
+          if (result.ok || (result.format && msg.type==='batch'))
+            resolve({...result,...playbackResult(msg,plan.task.session,plan.indices)});
+          else resolve(result);
+        } else resolve(plan);
+      } catch { resolve({error:'字幕数据读写失败'}); }
+    }
+  } finally { playing=false; }
+}
+// Reuse a saved timeline when the current player has not delivered its CC file.
+async function cachedTrack(videoId) {
+  const settings=await chrome.storage.local.get({enabled:false,language:'简体中文',sourceLanguage:'English'});
+  if (!settings.enabled || removing.has(videoId)) return null;
+  const session=await readSession(sessionKey({videoId,...settings}));
+  if (!session?.complete) return null;
+  const rows=session.rows.filter(validCue);
+  if (!rows.length || rows.some((row,i)=>i && row.start<rows[i-1].end)) return null;
+  return {videoId,track:session.track,rows};
+}
+const editingVideos=new Map();
+function clearingJob(videoId,id) {
+  return editingVideos.has(videoId) && (!editingVideos.get(videoId) || editingVideos.get(videoId)===id);
+}
+async function removeVideos(ids,{translationsOnly=false,direction}={}) {
+  if (!ids.size || [...ids].some(id=>!validId(id) || editingVideos.has(id))) return {ok:false};
+  for (const id of ids) editingVideos.set(id,direction);
+  const matches=(videoId,key)=>ids.has(videoId) && (!direction || key===direction);
+  let pause=false;
+  try {
+    if (direction) {
+      const key=JSON.parse(direction);
+      if (!Array.isArray(key) || ids.size!==1 || !ids.has(key[0]) || !translationsOnly) return {ok:false};
+      const record=await readSession(key);
+      if (!record || JSON.stringify(sessionKey(record))!==direction) return {ok:false};
+      const settings=await chrome.storage.local.get({language:'简体中文',sourceLanguage:'English'});
+      pause=JSON.stringify(sessionKey({videoId:key[0],...settings}))===direction;
+    } else pause=true;
+    if (pause) for (const id of ids) {
+      revisions.set(id,Symbol());
+      removing.add(id);
+    }
+    await manualReady;
+    for (const job of [...manual.values()]) if (matches(job.key[0],job.id)) cancelJob(job);
+    for (const task of flights) if (matches(task.videoId,task.id)) task.controller.abort();
+    await persistJobs();
+    await locked(async()=>{
+      if (!translationsOnly) return deleteVideos(ids);
+      await clearTranslations(ids,direction);
+      const affected=(await summaries()).filter(s=>matches(s.videoId,JSON.stringify(sessionKey(s))));
+      if (!affected.length || affected.some(s=>s.done!==0)) throw Error('清除结果未通过检查');
+    });
+    for (const key of playheads.keys()) if (matches(JSON.parse(key)[0],key)) playheads.delete(key);
+    if (pause) {
+      const tabs=await chrome.tabs.query({});
+      const message={type:'removed',videoIds:[...ids],directionOnly:!!direction};
+      await Promise.allSettled(tabs.filter(t=>t.id!=null).map(t=>chrome.tabs.sendMessage(t.id,message)));
+    }
+    return {ok:true};
+  } finally {
+    for (const id of ids) {
+      editingVideos.delete(id);
+      removing.delete(id);
+    }
+  }
+}
+chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
+  const history=sender.url?.split('#')[0]===chrome.runtime.getURL('history.html');
+  if (history && msg?.type==='retry-line') {
+    retranslateLine(msg).then(reply,()=>reply({error:'字幕已变化或写入失败，请重试'}));
+    return true;
+  }
+  if (history && msg?.type==='history-status') {
+    reply({clearTranslations:typeof clearTranslations==='function'});
+    return;
+  }
+  if (history && msg?.type==='clear-translations' && Array.isArray(msg.videoIds)) {
+    if ('direction' in msg && (typeof msg.direction!=='string' || !msg.direction)) {
+      reply({ok:false});
+      return;
+    }
+    removeVideos(new Set(msg.videoIds),{translationsOnly:true,direction:msg.direction})
+      .then(reply,e=>reply({ok:false,error:'清除译文时发生错误（'+(e?.name||'未知错误')+'）'}));
+    return true;
+  }
+  if (history && msg?.type==='history-batch') {
+    historyBatch(msg).then(reply,()=>reply({ok:false}));
+    return true;
+  }
+  if (history && ['manual-start','manual-stop'].includes(msg?.type)) {
+    manualCommand(msg).then(reply,()=>reply({error:'无法更新任务，请重试'}));
+    return true;
+  }
+  if (history && msg?.type==='delete' && validId(msg.videoId)) {
+    removeVideos(new Set([msg.videoId])).then(reply,()=>reply({ok:false}));
+    return true;
+  }
+  if (sender.origin!=='https://www.youtube.com' || !sender.tab) return;
+  if (msg?.type==='cachedTrack' && validId(msg.videoId)) {
+    cachedTrack(msg.videoId).then(reply,()=>reply(null));
+    return true;
+  }
+  if (!validRequest(msg)) return;
+  enqueue(msg).then(reply);
+  return true;
+});
+chrome.runtime.onInstalled.addListener(()=>{
+  openTranslations().catch(()=>{});
+  chrome.storage.local.remove(['projectId','projectName','projectPath']);
+});
+
+// Static content scripts do not run again on an already open page after reload.
+const attaching=new Set();
+async function attach(tabId) {
+  if (attaching.has(tabId)) return;
+  attaching.add(tabId);
+  try {
+    if (await chrome.tabs.sendMessage(tabId,{type:'cc-probe',enabled:true}).catch(()=>false)) return;
+    const target={tabId};
+    await chrome.scripting.executeScript({target,files:['timeline.js']});
+    await chrome.scripting.executeScript({target,world:'MAIN',files:['capture.js']});
+    await chrome.scripting.insertCSS({target,files:['captions.css']});
+    await chrome.scripting.executeScript({target,files:['sizing.js','captions.js']});
+  } finally {
+    attaching.delete(tabId);
+  }
+}
+async function reconnect(active=false) {
+  if (!(await chrome.storage.local.get({enabled:false})).enabled) return;
+  const tabs=await chrome.tabs.query({url:'https://www.youtube.com/*',...(active?{active:true}:{})});
+  await Promise.allSettled(tabs.filter(t=>t.id!=null && !t.discarded && t.status==='complete')
+    .map(t=>attach(t.id)));
+}
+chrome.runtime.onInstalled.addListener(()=>void reconnect());
+chrome.runtime.onStartup.addListener(()=>void reconnect());
+chrome.tabs.onActivated.addListener(()=>void reconnect(true));
+chrome.windows.onFocusChanged.addListener(id=>{
+  if (id!==chrome.windows.WINDOW_ID_NONE) void reconnect(true);
+});
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if (area!=='local' || !changes.enabled) return;
+  if (changes.enabled.newValue) return void reconnect();
+  playEpoch++;
+  playheads.clear();
+  for (const task of flights) if (!task.job && !task.replace) task.controller.abort();
+});
+
+importScripts('manual.js');

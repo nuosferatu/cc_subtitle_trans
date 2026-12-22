@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>CC 字幕翻译</title>
+<link rel="icon" href="cc-32.png">
+<link rel="stylesheet" href="ui.css">
+<link rel="stylesheet" href="popup.css">
+<header><div class="brand">字幕翻译</div><div class="tools">
+<button class="icon" id="theme" type="button" aria-label="切换主题"></button>
+</div></header>
+<form inert>
+<div class="languages">
+<select aria-label="原文语言" id="sourceLanguage">
+<option value="English">英文</option><option>简体中文</option><option value="繁體中文">繁体中文</option><option value="日本語">日文</option><option value="한국어">韩文</option>
+</select><span data-icon="arrow"></span><select aria-label="译文语言" id="language">
+<option>简体中文</option><option value="繁體中文">繁体中文</option><option value="English">英文</option><option value="日本語">日文</option><option value="한국어">韩文</option>
+</select>
+<label><input id="enabled" type="checkbox" role="switch">开启翻译</label>
+</div>
+<section class="scene" aria-label="字幕预览">
+<div id="preview"><span id="translationSample"></span><span id="sourceSample"></span></div></section>
+<div class="tabs" role="group" aria-label="字幕选项">
+<button type="button" id="styleTab" aria-controls="stylePanel" aria-pressed="true">样式</button>
+<button type="button" id="layoutTab" aria-controls="layout" aria-pressed="false">布局</button>
+<button type="button" id="moreTab" aria-controls="preferences" aria-pressed="false">AI</button>
+</div>
+<section id="stylePanel" class="card panel">
+<div class="row">字幕顺序<div class="seg" role="group" aria-label="字幕顺序" id="order"><button type="button" value="translationFirst">译文在上</button><button type="button" value="sourceFirst">原文在上</button></div></div>
+<div class="styles">
+<small style="grid-column:2">字体</small><small>字号</small><small>颜色</small>
+<span>原文</span>
+<select id="sourceFont" aria-label="原文字体"></select>
+<select id="sourceSize" aria-label="原文字号"><option value="auto">自动</option></select>
+<label class="color"><input type="color" id="sourceColor" aria-label="原文颜色" value="#dedede"><span id="sourceHex"></span></label>
+<input type="text" id="sourceCustom" aria-label="自定义原文字体" placeholder="原文字体名称" maxlength="80" hidden>
+<span>译文</span>
+<select id="translationFont" aria-label="译文字体"></select>
+<select id="translationSize" aria-label="译文字号"><option value="auto">自动</option></select>
+<label class="color"><input type="color" id="translationColor" aria-label="译文颜色" value="#fab319"><span id="translationHex"></span></label>
+<input type="text" id="translationCustom" aria-label="自定义译文字体" placeholder="译文字体名称" maxlength="80" hidden>
+</div>
+
+<label class="slider">背景透明度<input type="range" id="backgroundAlpha" min="0" max="1" step="0.01" value="0.5"><span id="alphaValue"></span></label>
+</section>
+<section class="card panel" id="layout" hidden>
+<div class="row">字幕宽度<div class="seg" role="group" aria-label="字幕宽度" id="widthMode"><button type="button" value="auto">自动宽度</button><button type="button" value="manual">固定宽度</button></div></div>
+<label id="widthRow" class="slider" hidden>宽度<input type="range" id="widthPercent" min="40" max="90" value="80"><span class="range-value" id="widthValue"></span></label>
+<div class="row">字幕位置<div class="seg" role="group" aria-label="字幕位置" id="positionEdge"><button type="button" value="top">顶部</button><button type="button" value="bottom">底部</button></div></div><label class="slider">偏移量<input id="offsetPx" type="range" min="0" max="500" value="20"><span id="offsetValue" class="range-value"></span></label>
+<label id="avoidRow" class="row">自动避让播放器控件<input id="avoidControls" type="checkbox" role="switch" checked></label>
+
+</section>
+<section class="card panel" id="preferences" hidden inert>
+<div class="keyRow"><label for="key">DeepSeek<br>API key</label><div class="keyField"><input type="password" id="key" autocomplete="off" placeholder="填写 API Key" spellcheck="false"><button id="revealKey" type="button" aria-pressed="false" aria-label="显示 API Key" title="显示 API Key">
+<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path class="closed" d="M2 10q10 12 20 0M5 13l-2 3m6-1-1 3.5m7-3.5 1 3.5m3-5.5 2 3"/>
+<path class="open" d="M2 12Q12 -2 22 12Q12 26 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0"/>
+</svg></button></div></div>
+<div class="aiGroup" role="group" aria-label="上下文">
+<div class="row">
+<label>上下文<input type="checkbox" role="switch" id="contextEnabled"></label>
+</div>
+<div class="slider">
+<label for="contextCount">上下文条数</label>
+<input type="range" id="contextCount" min="1" max="50" value="15">
+<span id="contextValue"></span>
+<label title="将上下文中已有的译文一并发送给 AI">含译文<input type="checkbox" role="switch" id="includeTranslations"></label>
+</div>
+</div>
+<div class="aiGroup" role="group" aria-label="预翻译">
+<div class="row">
+<label>预翻译<input type="checkbox" role="switch" id="preload"></label>
+</div>
+<div class="slider">
+<label for="preloadCount">预翻译条数</label>
+<input type="range" id="preloadCount" min="1" max="50" value="20">
+<span id="countValue"></span>
+<label title="从当前句连续翻译至结尾，再补齐前面的缺句。会增加 API 用量。">全速<input type="checkbox" role="switch" id="fullSpeed"></label>
+</div>
+</div>
+<output aria-live="polite"></output>
+</section>
+<footer><button type="button" id="history"><span data-icon="history"></span>翻译记录</button>
+<button type="button" id="resetStyle" class="icon" data-icon="reset" title="重置样式" aria-label="重置样式" hidden></button>
+<button type="button" id="resetLayout" class="icon" data-icon="reset" title="重置布局" aria-label="重置布局" hidden></button>
+<button type="button" id="resetAI" class="icon" data-icon="reset" title="重置上下文和预翻译" aria-label="重置上下文和预翻译" hidden></button></footer>
+<output id="error" aria-live="polite"></output>
+</form>
+<script src="ui.js"></script>
+<script src="cache.js"></script>
+<script src="settings.js"></script>
+<script src="sizing.js"></script>
+<script src="popup.js"></script>
+</html>

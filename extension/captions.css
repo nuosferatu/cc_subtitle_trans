@@ -1,0 +1,41 @@
+/* Preserve the native CC layout so the reader can still detect visible cues. */
+#movie_player.oc-cc-active :is(.ytp-caption-window-container, .ytp-caption-window-bottom, .caption-window, .ytp-caption-segment) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+#movie_player.oc-cc-active video::cue {
+  color: transparent;
+  background: transparent;
+  text-shadow: none;
+}
+#movie_player > .oc-cc {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: .11em;
+  z-index: 60;
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  box-sizing: border-box;
+  width: max-content;
+  min-width: 0;
+  max-width: 90%;
+  padding: .3em .75em .36em;
+  border-radius: .38em;
+  background: rgba(0,0,0,.5);
+  text-align: center;
+  font: 500 22px/1.35 system-ui, sans-serif;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+#movie_player > .oc-cc > .oc-translation {
+  min-height: 1.35em;
+  color: #fab319;
+  font-weight: 600;
+}
+#movie_player > .oc-cc > .oc-source {
+  font-size: 13px;
+  color: #dedede;
+}

@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "name": "CC 字幕翻译",
+  "description": "在 YouTube 播放器中保留 CC 原文，并显示 DeepSeek 译文。",
+  "version": "1.0",
+  "minimum_chrome_version": "111",
+  "permissions": [
+    "storage", "scripting", "alarms"
+  ],
+  "host_permissions": [
+    "https://api.deepseek.com/*",
+    "https://www.youtube.com/*"
+  ],
+  "background": {
+    "service_worker": "worker.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "cc-toolbar-16.png",
+      "32": "cc-toolbar-32.png",
+      "48": "cc-toolbar-48.png",
+      "128": "cc-toolbar-128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "timeline.js"
+      ],
+      "run_at": "document_start",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "capture.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "css": [
+        "captions.css"
+      ],
+      "js": [
+        "sizing.js",
+        "captions.js"
+      ]
+    }
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw8Aq4lsdIl4Z6fNqupSHQWoMI18hQpgMBQcIJg2OUf6eZmeiZli78flnUAGKSLOiI8OQWqUkeVv/A0gzHwA85BJtIrFBMnp46l+R0qBxtH6sij5MIa1kf8lxaJDMFxhnCqXGsElX5Q49GDj+2rTXPEI+fkymIi0X9yAIo1xSto8uz22qjyp3xGdWm6UBdA+jgfjXktapthiCKVSQW55ZztyZfQJf3IqPdi5F6+ouP021IzBpvvzNi4g3cM2RX4CtZsk6m6mLOdOuvdNKFJ5W89QNuhMH5pRca2mTTVgIHGTjVUvIr+wyB16i5a+d7w9JfQfUV0ocG4i7blv/p5nPfQIDAQAB",
+  "icons": {
+    "16": "cc-16.png",
+    "32": "cc-32.png",
+    "48": "cc-48.png",
+    "128": "cc-128.png"
+  }
+}
