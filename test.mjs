@@ -437,6 +437,20 @@ assert.equal(ai.resetAI.hidden,false);
 ai.includeTranslations.checked=true;
 await ai.includeTranslations.onchange();
 assert.equal(ai.resetAI.hidden,true);
+assert.equal(ai.modeStandard.checked,true);
+ai.modeSkills.checked=true;
+await ai.modeSkills.onchange();
+assert.equal(saved.translationMode,'skills');
+const alternate=await popup();
+assert.equal(alternate.modeSkills.checked,true);
+assert.equal(alternate.modeStandard.checked,false);
+alternate.modeMinimal.checked=true;
+await alternate.modeMinimal.onchange();
+await alternate.resetAI.onclick();
+assert.equal(saved.translationMode,'minimal');
+assert.equal((await popup()).modeMinimal.checked,true);
+saved.translationMode='unknown';
+assert.equal((await popup()).modeStandard.checked,true);
 saved=prior;
 assert.equal(restored.alphaValue.textContent,'35%');
 assert.equal(restored.widthRow.hidden,true);
@@ -887,3 +901,20 @@ for (replyMode of ['missing','malformed','recover']) {
 exampleRows[0].end=1000;
 assert.deepEqual(alignExample([0]),[0]);
 console.log('Sentence grouping, metadata, single retry, partial recovery and cache boundaries PASS');
+
+replyMode='valid';
+const modePrompts=new Map();
+for (const mode of ['standard','skills','minimal','unknown']) {
+  modelCalls=[];
+  await semanticTest.translateRows('fake','简体中文',exampleRows,allIds,15,'English',undefined,true,mode);
+  assert.equal(modelCalls.length,1);
+  const {input,messages}=modelCalls[0];
+  assert.deepEqual(input.groups.flatMap(g=>g.cues.map(c=>c.id)),allIds);
+  assert.match(messages[0].content,/required_lines/);
+  modePrompts.set(mode,messages[0].content);
+}
+assert.equal(new Set(modePrompts.values()).size,3);
+assert.equal(modePrompts.get('standard'),modePrompts.get('unknown'));
+assert.match(modePrompts.get('skills'),/literal identifiers/);
+assert.ok(modePrompts.get('minimal').length<modePrompts.get('standard').length);
+console.log('AI strategy selection, persistence, fallback and prompt dispatch PASS');

@@ -23,7 +23,7 @@ const flights=new Set();
 const playheads=new Map();
 const laneQueue=[];
 let playing=false,playEpoch=0;
-const translationOptions={contextCount:15,contextEnabled:true,includeTranslations:true};
+const translationOptions={translationMode:'standard',contextCount:15,contextEnabled:true,includeTranslations:true};
 function matchRow(row,items) {
   return items.some(item=>cueId(item)===cueId(row) ||
     (!Number.isFinite(item.end) && screenMatch([row],item)) ||
@@ -52,7 +52,7 @@ async function runBatch(task,settings) {
     timeout=setTimeout(()=>{timedOut=true;controller.abort();},job?28000:25000);
     let values,partialError;
     try {
-      values=await translateRows(key,language,rows,indices,count,sourceLanguage,controller.signal,settings.includeTranslations);
+      values=await translateRows(key,language,rows,indices,count,sourceLanguage,controller.signal,settings.includeTranslations,settings.translationMode);
     } catch (e) {
       if (controller.signal.aborted && !timedOut) return {stop:true};
       const failure={exhausted:true,timeout:timedOut,error:timedOut?'翻译请求超时':e.message,format:!!e.format,malformed:!!e.malformed,invalidInput:!!e.invalidInput,stop:e.status===401 || e.status===402};

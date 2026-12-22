@@ -55,6 +55,13 @@
 <path class="closed" d="M2 10q10 12 20 0M5 13l-2 3m6-1-1 3.5m7-3.5 1 3.5m3-5.5 2 3"/>
 <path class="open" d="M2 12Q12 -2 22 12Q12 26 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0"/>
 </svg></button></div></div>
+<div class="aiGroup strategies" role="radiogroup" aria-labelledby="strategyTitle">
+<strong id="strategyTitle">翻译方案</strong>
+<label><input type="radio" name="translationMode" id="modeStandard" value="standard" checked><span>语义编排</span><small>结合时长和原文长度，平衡断句与阅读节奏</small></label>
+<label><input type="radio" name="translationMode" id="modeSkills" value="skills"><span>Skill 规则</span><small>对照前后句修复断句，保持术语和语气一致</small></label>
+<label><input type="radio" name="translationMode" id="modeMinimal" value="minimal"><span>极简提示</span><small>只要求整体翻译和逐条对应，由模型决定断句</small></label>
+<small>新请求使用所选方案。已有译文可在翻译记录中单句重译。</small>
+</div>
 <div class="aiGroup" role="group" aria-label="上下文">
 <div class="row">
 <label>上下文<input type="checkbox" role="switch" id="contextEnabled"></label>

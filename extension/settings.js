@@ -61,13 +61,20 @@ pref('fullSpeed').onchange=()=>{
   return savePreference({fullSpeed,preload:pref('preload').checked,preloadCount:Number(pref('preloadCount').value)});
 };
 pref('includeTranslations').onchange=()=>savePreference({includeTranslations:pref('includeTranslations').checked});
+// Mode is independent of the context/preload reset, just like the API key.
+const modes={standard:pref('modeStandard'),skills:pref('modeSkills'),minimal:pref('modeMinimal')};
+for (const [mode,radio] of Object.entries(modes)) {
+  radio.onchange=()=>radio.checked && savePreference({translationMode:mode});
+}
 async function loadPreferences() {
   if (!settingsForm.inert) return;
   try {
     const [s,key]=await Promise.all([
-      chrome.storage.local.get(aiDefaults),readKey()
+      chrome.storage.local.get({...aiDefaults,translationMode:'standard'}),readKey()
     ]);
     pref('key').value=key||'';
+    const chosen=Object.hasOwn(modes,s.translationMode)?s.translationMode:'standard';
+    for (const [mode,radio] of Object.entries(modes)) radio.checked=mode===chosen;
     settingsForm.inert=false;
     displayAISettings(s);
   } catch { feedback.textContent='读取设置失败，请重新打开设置'; }

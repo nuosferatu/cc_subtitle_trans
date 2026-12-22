@@ -137,7 +137,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     return;
   }
   const changedKeys=Object.keys(changes);
-  if (changedKeys.length && changedKeys.every(key=>['uiTheme','contextCount','contextEnabled','includeTranslations'].includes(key))) return;
+  if (changedKeys.length && changedKeys.every(key=>['uiTheme','translationMode','contextCount','contextEnabled','includeTranslations'].includes(key))) return;
   const keys = Object.keys(styleDefaults).filter(key=>changes[key]);
   if ((keys.length || changes.preloadCount || changes.preload || changes.fullSpeed) && !changes.sourceLanguage && !changes.language) {
     if (changes.preloadCount || changes.preload || changes.fullSpeed) {
