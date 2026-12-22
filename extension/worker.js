@@ -1,4 +1,4 @@
-importScripts('cache.js','model.js');
+importScripts('cache.js','semantic.js','model.js');
 const revisions=new Map();
 const removing=new Set();
 const validId=id=>typeof id==='string' && /^[\w-]{11}$/.test(id);
@@ -43,26 +43,27 @@ function reserve(session,indices,job,stale) {
 async function runBatch(task,settings) {
   const {session,indices,controller,job,stale}=task;
   const {language,sourceLanguage,rows}=session;
-  let timeout;
+  let timeout,timedOut=false;
   try {
     const key=await readKey();
     if (stale()) return {stop:true};
     if (!key) return {stop:true,error:'请在插件中填写 DeepSeek API Key'};
     const count=settings.contextEnabled ? Math.max(0,Math.min(50,settings.contextCount)) : 0;
-    timeout=setTimeout(()=>controller.abort(),job?28000:25000);
+    timeout=setTimeout(()=>{timedOut=true;controller.abort();},job?28000:25000);
     let values,partialError;
     try {
       values=await translateRows(key,language,rows,indices,count,sourceLanguage,controller.signal,settings.includeTranslations);
     } catch (e) {
-      if (controller.signal.aborted) return {error:'翻译请求超时',timeout:true};
-      const failure={error:e.message,format:!!e.format,malformed:!!e.malformed,invalidInput:!!e.invalidInput,stop:e.status===401 || e.status===402};
+      if (controller.signal.aborted && !timedOut) return {stop:true};
+      const failure={exhausted:true,timeout:timedOut,error:timedOut?'翻译请求超时':e.message,format:!!e.format,malformed:!!e.malformed,invalidInput:!!e.invalidInput,stop:e.status===401 || e.status===402};
+      task.failure=failure;
       if (!e.partial?.size) return failure;
       // Save only unambiguous ID matches. Missing rows stay eligible for retry.
       values=e.partial;
       partialError=failure;
     }
     if (stale()) return {stop:true};
-    if (controller.signal.aborted) return {error:'翻译请求超时',timeout:true};
+    if (controller.signal.aborted && !timedOut) return {stop:true};
     return await locked(async()=>{
       const latest=await readSession(sessionKey(session));
       if (!latest || stale()) return {stop:true};
@@ -176,7 +177,7 @@ async function preparePlayback(msg,stale) {
   const missing=[...new Set(indices.filter(i=>!rows[i].translation))];
   if (missing.length) {
     const shared=missing.map(i=>owner(session,rows[i])).find(Boolean);
-    if (shared) return {wait:shared.done};
+    if (shared) return {wait:shared.done,shared};
     return {task:reserve(session,missing,null,stale),settings,indices};
   }
   return playbackResult(msg,session,indices);
@@ -208,10 +209,20 @@ async function pumpPlayback() {
         const plan=await locked(()=>preparePlayback(msg,stale));
         if (plan.wait) {
           // A shared manual request must not block unrelated urgent playback.
-          plan.wait.then(()=>{laneQueue.push(item);void pumpPlayback();});
+          plan.wait.then(()=>{
+            if (plan.shared.failure && !stale()) {
+              const failed=plan.shared.items.filter(r=>!r.translation);
+              if (msg.type==='translate' && failed.some(r=>matchRow(r,[msg]))) return resolve(plan.shared.failure);
+              if (msg.items?.some(r=>matchRow(r,failed))) {
+                const translations=msg.items.map(row=>plan.shared.items.find(r=>matchRow(row,[r]))?.translation);
+                return resolve({...plan.shared.failure,translations,failed:msg.items.map(row=>matchRow(row,failed))});
+              }
+            }
+            laneQueue.push(item);void pumpPlayback();
+          });
         } else if (plan.task) {
           const result=await runBatch(plan.task,plan.settings);
-          if (result.ok || (result.format && msg.type==='batch'))
+          if (result.ok || (result.exhausted && msg.type==='batch'))
             resolve({...result,...playbackResult(msg,plan.task.session,plan.indices)});
           else resolve(result);
         } else resolve(plan);
@@ -328,7 +339,7 @@ async function attach(tabId) {
   try {
     if (await chrome.tabs.sendMessage(tabId,{type:'cc-probe',enabled:true}).catch(()=>false)) return;
     const target={tabId};
-    await chrome.scripting.executeScript({target,files:['timeline.js']});
+    await chrome.scripting.executeScript({target,files:['semantic.js','timeline.js']});
     await chrome.scripting.executeScript({target,world:'MAIN',files:['capture.js']});
     await chrome.scripting.insertCSS({target,files:['captions.css']});
     await chrome.scripting.executeScript({target,files:['sizing.js','captions.js']});

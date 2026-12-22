@@ -37,6 +37,7 @@ window.onunhandledrejection=e=>report('FAIL '+e.reason);
 </script><script>
 const unhookedFetch=window.fetch.bind(window);
 ${source('sizing.js')}
+${source('semantic.js')}
 ${source('timeline.js')}
 ${source('capture.js')}
 ${source('cache.js')}
@@ -49,9 +50,9 @@ return translateRows;
   const body=JSON.parse(options.body);
   const prompt=JSON.parse(body.messages[1].content);
   wire.push(prompt);
-  const ids=Object.keys(prompt.targets);
-  const content=modelTest==='broken' || wire.length<=2 ? '{"0":"truncated' :
-    JSON.stringify(ids.length===1?{translation:'恢复成功'}:Object.fromEntries(ids.map(i=>[i,'恢复'+i])));
+  const ids=prompt.groups.flatMap(g=>g.cues.map(c=>c.id));
+  const content=modelTest==='broken' || wire.length===1 ? '{"0":"truncated' :
+    JSON.stringify({translations:ids.map(id=>({id,text:'恢复'+id}))});
   return {ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content}}]})};
 });
 let hold,manualHold,manualSignal,partialOnce;
@@ -345,7 +346,7 @@ check(sessionStore.manualJobs[0].error.includes('点击闪电继续'),'manual er
 check((await readSession(partialKey)).rows[0].translation==='保留译文','partial saved');
 await historyMessage('manual-start',partialKey);
 await until(()=>!sessionStore.manualJobs.length,'partial resumed');
-check(requests.slice(partialStart).join(',')==='4,2,1','manual resume only missing');
+check(requests.slice(partialStart).join(',')==='4,3','manual resume only missing');
 const subset=bulk.rows.slice(0,3);
 const partialMsg={...input,videoId:'testVIDEO08',rows:subset,items:subset};
 partialOnce=true;
@@ -524,15 +525,15 @@ check((await readSession(bulkKey)).rows.every(r=>r.translation),'unselected tran
 modelTest='broken';
 await $('#manual').onclick();
 await until(()=>sessionStore.manualJobs[0]?.error,'bounded invalid JSON retries');
-check(wire.map(p=>Object.keys(p.targets).length).join(',')==='4,2,1,1','bounded fallback sizes');
-check(wire[2].reference.length===3 && wire.every(p=>p.reference.every(r=>!('translation' in r))),'no cleared translations in actual request');
+check(wire.map(p=>p.groups.length).join(',')==='4,4','only one retry');
+check(wire[1].reference.length===0 && wire.every(p=>p.reference.every(r=>!('translation' in r))),'no cleared translations in actual request');
 check((await readSession(firstKey)).rows.every(r=>!r.translation),'never store invalid JSON');
 await loadJobs();
 modelTest='recover';
 wire=[];
 await side(b).onclick();
 await until(()=>sessionStore.manualJobs.length===1,'automatic JSON recovery');
-check(wire.slice(0,3).map(p=>Object.keys(p.targets).length).join(',')==='4,2,1','auto shrink on malformed JSON');
+check(wire.map(p=>p.groups.length).join(',')==='4,4','recover on sole retry');
 check((await readSession(sessionKey(groupB))).rows.every(r=>r.translation),'recovered after bad response');
 modelTest='';
 await loadJobs();

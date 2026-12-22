@@ -51,7 +51,7 @@ const player={querySelector:selector=>selector==='video'?video:selector==='.ytp-
   getBoundingClientRect:()=>({width:800,height:500,bottom:500,top:0}),
   append(el){el.isConnected=true;el.parentNode=this}};
 const location={pathname:'/watch',search:'?v=testVIDEO01'};
-vm.runInNewContext(read('timeline.js')+'\n'+read('sizing.js')+'\n'+read('captions.js'),{
+vm.runInNewContext(read('timeline.js')+'\n'+read('semantic.js')+'\n'+read('sizing.js')+'\n'+read('captions.js'),{
   chrome,devicePixelRatio:2,location,URLSearchParams,MutationObserver,ResizeObserver:class {observe(){} disconnect(){}},Date:{now:()=>time},setInterval(fn){tick=fn},
   document:{addEventListener(event,fn){events[event]=fn;},title:"Video test - YouTube",querySelector:()=>null,createElement:makeNode,getElementById:()=>player},getComputedStyle:()=>({lineHeight:'32px'})
 });
@@ -615,7 +615,7 @@ const fixture={
 };
 const trackNotice=()=>captureTrack({detail:JSON.stringify({videoId:'testVIDEO01',track:'en',body:sample})});
 trackNotice();
-vm.runInNewContext(read('sizing.js')+'\n'+read('captions.js'),fixture);
+vm.runInNewContext(read('semantic.js')+'\n'+read('sizing.js')+'\n'+read('captions.js'),fixture);
 const [box,upper,lower]=nodes.slice(-3);
 function seek(index){
   video.currentTime=index*2;
@@ -725,10 +725,38 @@ assert.equal(timeline.parse(JSON.stringify({events:[null,
   {tStartMs:0,segs:[{utf8:'a'.repeat(1501)}]},
   {tStartMs:2000,dDurationMs:1900,segs:[null,{utf8:'next'}]}
 ]}))[0].text,'next');
+// A failed multi-cue group must stay skipped as playback advances through it.
+const fragments=['We found','a better way.','Next sentence.'];
+captureTrack({detail:JSON.stringify({videoId:'testVIDEO01',track:'en',body:JSON.stringify({
+  events:fragments.map((utf8,i)=>({tStartMs:i*2000,dDurationMs:1800,segs:[{utf8}]}))
+})})});
+let dispatched=0;
+mockChrome.runtime.sendMessage=async msg=>{
+  if (msg.items?.[0].start===0 && ++dispatched===1) {
+    assert.equal(msg.items.length,2);
+    return {exhausted:true,format:true,error:'缺少一行'};
+  }
+  return normalBatch(msg);
+};
+async function playFragment(i) {
+  video.currentTime=i*2;
+  line.textContent=fragments[i];
+  tick();await flush();
+}
+await playFragment(0);
+assert.match(upper.textContent,/翻译错误/);
+await playFragment(1);
+assert.match(upper.textContent,/翻译错误/);
+assert.equal(dispatched,1);
+await playFragment(2);
+assert.equal(upper.textContent,'译Next sentence.');
+await playFragment(0);
+assert.equal(upper.textContent,'译We found');
+assert.equal(dispatched,2);
 console.log('Timeline, prefetch, seek, full speed and fallback PASS');
 
 
-const model=vm.runInNewContext(read('model.js')+'\n({promptRows,translateRows,parseTranslations})',{
+const model=vm.runInNewContext(read('semantic.js')+'\n'+read('model.js')+'\n({promptRows,translateRows,parseTranslations})',{
   AbortSignal,fetch:async (url,options)=>{
     assert.equal(url,'https://api.deepseek.com/chat/completions');
     assert.equal(options.headers.Authorization,'Bearer fake');
@@ -736,7 +764,7 @@ const model=vm.runInNewContext(read('model.js')+'\n({promptRows,translateRows,pa
     assert.match(payload.messages[0].content,/from English into 简体中文/);
     const input=JSON.parse(payload.messages[1].content);
     assert.deepEqual(input.reference.map(c=>c.id),[1,2,5,6]);
-    const translations=Object.keys(input.targets).reverse().map(id=>({id,text:'译'+id}));
+    const translations=input.groups.flatMap(g=>g.cues.map(({id})=>({id,text:'译'+id})));
     return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({translations})}}]})};
   }
 });
@@ -749,29 +777,25 @@ assert.equal(model.promptRows(rows,[20,21],0).reference.length,0);
 assert.equal((await model.translateRows('fake','简体中文',rows,[3,4],2,'English')).get(3),'译3');
 const unusual='he said "hello"\nC:\\folder {test}';
 let reason='stop';
-const probe=vm.runInNewContext(read('model.js')+'\ntranslateRows',{AbortSignal,fetch:async(url,options)=>{
-  assert.equal(JSON.parse(JSON.parse(options.body).messages[1].content).targets[0],unusual);
-  return {ok:true,json:async()=>({choices:[{finish_reason:reason,message:{content:'{"0":"成功"}'}}]})};
+const probe=vm.runInNewContext(read('semantic.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,fetch:async(url,options)=>{
+  assert.equal(JSON.parse(JSON.parse(options.body).messages[1].content).groups[0].cues[0].text,unusual);
+  return {ok:true,json:async()=>({choices:[{finish_reason:reason,message:{content:'{"translations":[{"id":0,"text":"成功"}]}'}}]})};
 }});
 const probeCall=()=>probe('fake','简体中文',[{text:unusual}],[0],0);
 assert.equal((await probeCall()).get(0),'成功');
 reason='length';
 await assert.rejects(probeCall,/截断/);
-assert.throws(()=>model.parseTranslations('{"3":"成功"}',[3,4]),e=>e.format && e.partial.get(3)==='成功');
-assert.throws(()=>model.parseTranslations('{"3":"错位","5":"错误"}',[3,4]),e=>e.format && !e.partial);
 const blankRefs=[undefined,'','   ',null,42].map(translation=>({text:'source',translation}));
 assert.ok(model.promptRows([...blankRefs,{text:'target'}],[5],5,true).reference.every(r=>!('translation' in r)));
-assert.equal(model.parseTranslations('{"translation":"甲\\n乙",}',[8]).get(8),'甲\n乙');
-assert.equal(model.parseTranslations('{"8":"甲\n乙","9":"丙,}",}',[8,9]).get(8),'甲\n乙');
-assert.throws(()=>model.parseTranslations('{"8":"unfinished',[8]),e=>e.malformed);
-console.log('Context and DeepSeek request PASS');
-
-for (const content of ['{"3":"甲","4":"乙"}','{"translations":{"3":"甲","4":"乙"}}',
-  '[{"id":"4","translation":"乙"},{"id":3,"text":"甲"}]', '```json\n{"3":"甲","4":"乙"}\n```']) {
-  assert.equal(model.parseTranslations(content,[3,4]).get(4),'乙');
+const parsedLines=translations=>model.parseTranslations(JSON.stringify({translations}),[[3,4]]);
+const lineA={id:3,text:'甲'},lineB={id:4,text:'乙'};
+assert.equal(parsedLines([lineA,lineB]).get(4),'乙');
+for(const bad of [[lineA],[lineB,lineA],[lineA,lineB,lineB],[lineA,lineB,{id:5,text:'多余'}],
+  [lineA,{id:4,text:' '}],[lineA,{id:4,text:'甲\n乙'}],[lineA,{id:'4',text:'错位'}]]) {
+  assert.throws(()=>parsedLines(bad),e=>e.format && !e.partial?.size);
 }
-for (const content of ['','{}','{"3":"a"}','[{"id":3,"text":"甲"},{"id":3,"text":"乙"}]'])
-  assert.throws(()=>model.parseTranslations(content,[3,4]));
+assert.throws(()=>model.parseTranslations('{"8":"unfinished',[[8]]),e=>e.malformed);
+console.log('Context and strict DeepSeek response validation PASS');
 
 let icon,activate;
 const storageListeners=[];
@@ -794,7 +818,7 @@ vm.runInNewContext(read('worker.js'),{importScripts(){},chrome:{
 storageListeners.forEach(toggle=>toggle({enabled:{newValue:true}},'local'));
 activate();
 await flush();
-assert.deepEqual(injected,[[2,'timeline.js'],[2,'capture.js'],[2,'captions.css'],[2,'sizing.js'],[2,'captions.js']]);
+assert.deepEqual(injected,[[2,'semantic.js'],[2,'timeline.js'],[2,'capture.js'],[2,'captions.css'],[2,'sizing.js'],[2,'captions.js']]);
 console.log('Reconnect only missing YouTube scripts PASS');
 for (const theme of ['light','dark']) {
   storageListeners.forEach(fn=>fn({uiTheme:{newValue:theme}},'local'));
@@ -805,3 +829,61 @@ for (const size of [16,32,48,128]) {
   assert.equal(manifest.icons[size],'cc-'+size+'.png');
 }
 console.log('Fixed CC toolbar icon PASS');
+
+const exampleRows=[
+ 'What I really wanted to do','was to create a world','that players could get lost in.',
+ 'I think the reason','why this game is so successful','is because of its level design.',
+ "And that's something",'I want to talk about today.'
+].map((text,i)=>({text,start:2000*i,end:2000*(i+1)}));
+const allIds=exampleRows.map((_,i)=>i);
+const exampleTranslations=['我真正想做的','是创造一个世界','让玩家能够沉浸其中。',
+  '我认为这款游戏','如此成功的原因','在于它的关卡设计。','而这就是','我今天想谈的内容。'];
+let modelCalls=[],replyMode='valid';
+const semanticTest=vm.runInNewContext(read('semantic.js')+'\n'+read('model.js')+
+ '\n({ccSemantic,translateRows})',{AbortSignal,fetch:async(url,options)=>{
+   const {messages}=JSON.parse(options.body);
+   const input=JSON.parse(messages[1].content);
+   modelCalls.push({input,messages});
+   const translations=input.groups.flatMap(g=>g.cues.map(({id})=>({id,text:exampleTranslations[id]})));
+   if (replyMode==='missing' || replyMode==='recover' && modelCalls.length===1) translations.shift();
+   if (replyMode==='fragment') translations[0].text='在本视频中。我';
+   if (replyMode==='connector') translations[0].text='游戏开发职业系统。但是';
+   if (replyMode==='repeat') translations[1].text=translations[0].text+'，继续';
+   if (replyMode==='uneven') translations[1].text='这里有一段相当长的字幕，和前面的短句放在一起时阅读速度差异很大。';
+   const content=replyMode==='malformed'?'{"translations":':JSON.stringify({translations});
+   return {ok:true,json:async()=>({choices:[{message:{content}}]})};
+ }});
+const semanticRun=()=>semanticTest.translateRows('fake','简体中文',exampleRows,allIds,15);
+const alignExample=(ids,block=()=>false,limit=20)=>Array.from(semanticTest.ccSemantic.align(exampleRows,ids,block,limit));
+assert.deepEqual(alignExample([0]),[0,1,2]);
+assert.deepEqual(alignExample([1]),[0,1,2]);
+assert.deepEqual(alignExample([1],i=>i===0),[1,2]);
+assert.deepEqual(alignExample([0,1,2,3],undefined,4),[0,1,2]);
+assert.deepEqual(alignExample([6]),[6,7]);
+const semanticOutput=await semanticRun();
+assert.deepEqual([...semanticOutput.keys()],allIds);
+assert.equal(semanticOutput.get(7),'我今天想谈的内容。');
+assert.deepEqual(modelCalls[0].input.groups.map(g=>g.required_lines),[3,3,2]);
+assert.equal(modelCalls[0].input.groups[0].cues[0].duration_ms,2000);
+assert.equal(modelCalls[0].input.groups[0].cues[0].characters,exampleRows[0].text.length);
+for (replyMode of ['fragment','connector','repeat','uneven']) {
+  modelCalls=[];
+  const output=await semanticRun();
+  assert.equal(output.size,8);
+  assert.equal(modelCalls.length,1,replyMode+' should not trigger a retry');
+  if (replyMode==='fragment') assert.equal(output.get(0),'在本视频中。我');
+}
+for (replyMode of ['missing','malformed','recover']) {
+  modelCalls=[];
+  if (replyMode==='recover') assert.equal((await semanticRun()).size,8);
+  else await assert.rejects(semanticRun,e=>e.format && (replyMode==='malformed' || e.partial.size===5));
+  assert.equal(modelCalls.length,2);
+  assert.equal(modelCalls[1].messages.length,3);
+  if (replyMode!=='malformed') {
+    assert.deepEqual(modelCalls[1].input.groups.map(g=>g.group_id),[0]);
+    assert.equal(modelCalls[1].input.reference[0].translation,exampleTranslations[3]);
+  }
+}
+exampleRows[0].end=1000;
+assert.deepEqual(alignExample([0]),[0]);
+console.log('Sentence grouping, metadata, single retry, partial recovery and cache boundaries PASS');

@@ -29,6 +29,7 @@
         "https://www.youtube.com/*"
       ],
       "js": [
+        "semantic.js",
         "timeline.js"
       ],
       "run_at": "document_start",

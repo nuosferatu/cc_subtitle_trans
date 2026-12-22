@@ -217,6 +217,13 @@ function batchFailure(state,indices,result) {
     retryAt=Date.now()+4500;
     return;
   }
+  if (result?.exhausted) {
+    const error='翻译错误 · '+(result.error || '未获得有效译文');
+    for (const i of indices) state.skipped.set(i,error);
+    state.retry=0;
+    state.attempt=undefined;
+    return;
+  }
   state.limit=1;
   const index=indices[0];
   const error=result?.error||'本句翻译失败';
@@ -238,7 +245,7 @@ async function fill(state,indices) {
   const {track}=state;
   try {
     const result=await chrome.runtime.sendMessage({
-      type:'batch',urgent:indices[0]===state.last,playhead:track.rows[state.last]?.start,videoId:track.videoId,title:videoTitle(),track:track.track,
+      type:'batch',urgent:indices.includes(state.last),playhead:track.rows[state.last]?.start,videoId:track.videoId,title:videoTitle(),track:track.track,
       hydrate:!state.registered,rows:state.registered?undefined:track.rows,
       items:indices.map(i=>track.rows[i])
     });
@@ -266,7 +273,8 @@ async function fill(state,indices) {
     });
     if (missing.length) {
       if (result?.format || aligned) state.registered=true;
-      batchFailure(state,missing,result);
+      const failed=result?.failed ? missing.filter(i=>result.failed[indices.indexOf(i)]) : missing;
+      if (failed.length) batchFailure(state,failed,result);
     } else {
       state.registered=true;
       state.misses=0;
@@ -358,7 +366,7 @@ function timedCue(videoId,text,cc) {
     state.refill=!state.done.has(index);
   }
   if (state.last!==index && !state.done.has(index)) {
-    state.skipped.delete(index);
+    if (index<state.last) state.skipped.clear();
     state.retry=0;
     state.attempt=undefined;
   }
@@ -371,7 +379,9 @@ function timedCue(videoId,text,cc) {
     if (!preload && !cue) indices.length=0;
     if (indices.length) {
       state.refill=true;
-      void fill(state,indices.slice(0,state.limit));
+      const batch=state.limit===1 ? indices.slice(0,1) : ccSemantic.align(track.rows,indices,
+        i=>state.done.has(i) || state.skipped.has(i),20);
+      void fill(state,batch);
     } else {
       state.refill=false;
     }
@@ -405,7 +415,7 @@ async function request(text, version, videoId) {
     if (current!==text) return;
     stopped=!!(result?.stop && result.error);
     liveFailures++;
-    retryAt=stopped ? Date.now()+4500 : liveFailures>1 ? Infinity :
+    retryAt=stopped ? Date.now()+4500 : result?.exhausted || liveFailures>1 ? Infinity :
       Date.now()+(result?.format?250:3000);
     errorText = result?.error || '翻译暂不可用';
     if (liveFailures>1 && errorText===disconnected) errorText='扩展连接中断';
@@ -534,7 +544,8 @@ function wake(event) {
     retryAt=0;
     if (playback?.track) {
       const target=ccTimeline.indexAt(playback.track.rows,video.currentTime*1000);
-      if (playback.skipped.delete(target) || playback.retryIndex===target) {
+      if (playback.skipped.has(target) || playback.retryIndex===target) {
+        playback.skipped.clear();
         playback.retry=0;
         playback.attempt=undefined;
         playback.refill=true;

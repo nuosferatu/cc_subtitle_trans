@@ -4,12 +4,13 @@ const manual=new Map();
 const wakeName='cc-manual';
 let pumping=false;
 const manualReady=chrome.storage.session.get({manualJobs:[]}).then(({manualJobs})=>{
-  for (const {id,error,limit=40} of manualJobs) manual.set(id,{id,key:JSON.parse(id),error,limit});
+  for (const {id,error,failure,limit=40} of manualJobs)
+    manual.set(id,{id,key:JSON.parse(id),error:error || (failure && failure+'。点击闪电继续'),limit});
 });
 let saving=Promise.resolve();
 function persistJobs() {
   saving=saving.catch(()=>{}).then(async()=>{
-    const manualJobs=Array.from(manual.values(),({id,error,done,limit})=>({id,error:error||'',done:done||0,limit}));
+    const manualJobs=Array.from(manual.values(),({id,error,done,limit,failure})=>({id,error:error||'',done:done||0,limit,failure}));
     await chrome.storage.session.set({manualJobs});
     if (manualJobs.some(j=>!j.error)) {
       if (!await chrome.alarms.get(wakeName)) chrome.alarms.create(wakeName,{periodInMinutes:1});
@@ -122,7 +123,7 @@ async function manualStep(job) {
     let chars=0,wait;
     for (let i=0;i<session.rows.length && indices.length<job.limit;i++) {
       const row=session.rows[i];
-      if (row.translation) continue;
+      if (row.translation || job.failed?.has(cueId(row))) continue;
       const shared=owner(session,row);
       if (shared) { wait=shared.done;continue; }
       if (near>=0 && i>=near && i<near+20) { deferred.push(i);continue; }
@@ -136,36 +137,25 @@ async function manualStep(job) {
       indices.push(i);
     }
     if (!indices.length) return {wait};
-    return {task:reserve(session,indices,job,stale)};
+    const batch=job.limit<40 ? indices : ccSemantic.align(session.rows,indices,i=>{
+      const row=session.rows[i];
+      return row.translation || job.failed?.has(cueId(row)) || owner(session,row) || deferred.includes(i) && !deferred.includes(indices[0]);
+    },40);
+    return {task:reserve(session,batch,job,stale)};
   });
   if (plan.wait) {await plan.wait;return false;}
-  if (!plan.task) return true;
+  if (!plan.task) {
+    if (job.failure) throw Error(job.failure);
+    return true;
+  }
   const result=await runBatch(plan.task,settings);
   if (stale()) return true;
-  if (result.ok) {
-    job.singleRetried=false;
-    if (job.recovering) {
-      job.limit=Math.min(40,job.limit*2);
-      if (job.limit===40) job.recovering=false;
-    }
+  if (result.ok) return false;
+  if (result.format && result.exhausted) {
+    job.failed ||= new Set();
+    for (const row of plan.task.items) if (!row.translation) job.failed.add(cueId(row));
+    job.failure='翻译错误 · '+result.error;
     return false;
-  }
-  // Bad model JSON: shrink the failed batch immediately, then try one cue at most twice.
-  if (result.malformed) {
-    const size=plan.task.indices.length;
-    job.recovering=true;
-    if (size>1) {
-      job.limit=Math.min(8,Math.ceil(size/2));
-      return false;
-    }
-    if (!job.singleRetried) {
-      job.singleRetried=true;
-      job.limit=1;
-      return false;
-    }
-  }
-  if ((result.format || result.timeout) && plan.task.indices.length>1) {
-    job.limit=Math.ceil(plan.task.indices.length/2);
   }
   throw Error(result.error||'翻译中断，请重试');
 }
