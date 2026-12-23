@@ -40,9 +40,46 @@ function screenMatch(rows,sample) {
   }
   return closest;
 }
+// Parsed timelines are non-overlapping. Older releases interleaved all tracks.
+function mixedTimeline(s) {
+  return !!s?.complete && s.rows.some((r,i)=>r.screen || (i && s.rows[i-1].end>r.start));
+}
+function preferStored(stored,incoming) {
+  if (!stored?.complete || mixedTimeline(stored)) return false;
+  if (!incoming.complete) return true;
+  return stored.track!==incoming.track &&
+    ccSemantic.trackRank(stored.track)>=ccSemantic.trackRank(incoming.track);
+}
 function combineSessions(a,b) {
   if (!b) return a;
   const [older,newer]=a.updated>b.updated?[b,a]:[a,b];
+  if (a.complete || b.complete) {
+    const primary=preferStored(older,newer)?older:newer;
+    const other=primary===a?b:a;
+    const exact=new Map(),samples=new Map();
+    for (const r of other.rows) {
+      if (!r.translation) continue;
+      if (Number.isFinite(r.end) || other.complete && !r.screen) exact.set(cueId(r),r.translation);
+      else {
+        const text=cueText(r.text);
+        if (!samples.has(text)) samples.set(text,[]);
+        samples.get(text).push(r);
+      }
+    }
+    const rows=primary.rows.map(row=>{
+      const translation=row.translation || exact.get(cueId(row)) ||
+        samples.get(cueText(row.text))?.find(r=>row.start<=r.start && r.start<row.end)?.translation;
+      return translation?{...row,translation}:row;
+    });
+    const record={...primary,rows,usage:newer.usage??older.usage,updated:newer.updated,
+      title:newer.title && newer.title!==newer.videoId?newer.title:older.title};
+    // Keep one recovery copy outside the active timeline and model input.
+    const backup=older.timelineBackup || newer.timelineBackup ||
+      (mixedTimeline(other) || other.track!==primary.track && other.rows.some(r=>r.translation)
+        ?{track:other.track,rows:other.rows}:null);
+    if (backup) record.timelineBackup=backup;
+    return record;
+  }
   const timed=new Map(), byText=new Map(), rows=[];
   const isScreen=(row,session)=>!Number.isFinite(row.end) && (!session.complete || row.screen);
   // Index timed rows first, then fold live samples into the matching intervals.
@@ -66,7 +103,7 @@ function combineSessions(a,b) {
     else append({...row,screen:true});
   }
   const primary=newer.complete?newer:older.complete?older:newer;
-  return {...primary,usage:newer.usage??older.usage,terms:newer.terms??older.terms,updated:newer.updated,
+  return {...primary,usage:newer.usage??older.usage,updated:newer.updated,
     title:newer.title && newer.title!==newer.videoId?newer.title:older.title,
     rows:rows.sort((x,y)=>x.start-y.start)};
 }
@@ -158,14 +195,29 @@ function sessionKey({videoId,language,sourceLanguage}) {
   return [videoId,'',canonicalLanguage(language),selectedSource(sourceLanguage)];
 }
 function writeSession(data,index,session) {
-  const {rows,terms,...meta}=session;
+  // Discard legacy glossary data on the next write without rewriting the whole database.
+  const {rows,terms,timelineBackup,...meta}=session;
   const key=sessionKey(meta);
-  data.put(session,key);
+  data.put(timelineBackup?{...meta,rows,timelineBackup}:{...meta,rows},key);
   index.put({...meta,total:rows.length,done:rows.filter(c=>c.translation).length},key);
 }
-function saveSession(session) {
-  session.updated=Date.now();
-  return transaction(['sessions','summaries'],'readwrite',(data,index)=>writeSession(data,index,session));
+// The summary and the full record share a transaction. Read the committed
+// counters here so a stale timeline snapshot cannot erase earlier requests.
+function saveSession(session,delta) {
+  return transaction(['sessions','summaries'],'readwrite',(data,index)=>{
+    const request=index.get(sessionKey(session));
+    request.onsuccess=()=>{
+      const previous=request.result;
+      const usage={...(previous?.usage || session.usage)};
+      if (!usage.requests && previous?.done) usage.incompleteHistory=true;
+      if (delta?.requests) {
+        for (const [key,value] of Object.entries(delta)) usage[key]=(usage[key]||0)+value;
+      }
+      if (Object.keys(usage).length) session.usage=usage;
+      session.updated=Math.max(Date.now(),(previous?.updated||0)+1);
+      writeSession(data,index,session);
+    };
+  });
 }
 // Keep the video, language pair, source cues and timing. Reset the summary atomically.
 function clearTranslations(ids,direction) {
@@ -178,6 +230,7 @@ function clearTranslations(ids,direction) {
         if (!cursor) return;
         const session=cursor.value;
         for (const row of session.rows) delete row.translation;
+        delete session.timelineBackup;
         session.updated=Math.max(Date.now(),(session.updated||0)+1);
         writeSession(data,index,session);
         cursor.continue();
@@ -193,4 +246,12 @@ function deleteVideos(ids) {
       index.delete(range);
     }
   });
+}
+
+function youtubeVideoId(tab) {
+  if (!tab?.url?.startsWith('https://www.youtube.com/')) return;
+  const url=new URL(tab.url);
+  const id=url.pathname==='/watch'?url.searchParams.get('v'):
+    url.pathname.match(/^\/(?:shorts|live|embed)\/([\w-]{11})(?:\/|$)/)?.[1];
+  if (/^[\w-]{11}$/.test(id||'')) return id;
 }

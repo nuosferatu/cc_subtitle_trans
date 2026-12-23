@@ -147,7 +147,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
     selection[key]=changes[key].newValue??ccSemantic.defaults[key];
   if (changedKeys.some(k=>Object.hasOwn(ccSemantic.defaults,k))) applySelection();
   if (changedKeys.length && changedKeys.every(key=>Object.hasOwn(ccSemantic.defaults,key) ||
-      key==='uiTheme')) return;
+      key==='uiTheme' || key==='manualJobs')) return;
   const keys = Object.keys(styleDefaults).filter(key=>changes[key]);
   if (keys.length) {
     for (const key of keys) appearance[key] = changes[key].newValue ?? styleDefaults[key];
@@ -161,9 +161,9 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     const media=document.getElementById('movie_player')?.querySelector('video');
     const currentId=new URLSearchParams(location.search).get('v') || location.pathname.split('/')[2];
     if (!media || currentId!==msg.videoId || media.duration===Infinity) return;
-    const find=()=>ccTimeline.available(msg.videoId,media).find(t=>ccSemantic.englishTrack(t.track));
+    const find=()=>preferredTrack(ccTimeline.available(msg.videoId,media));
     const track=find();
-    if (track) {reply(track);return;}
+    if (track && ccSemantic.trackRank(track.track)===4) {reply(track);return;}
     ccTimeline.resetRecovery();
     Promise.resolve(ccTimeline.recover(msg.videoId)).then(()=>reply(find()||null),()=>reply(null));
     return true;
@@ -171,16 +171,6 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
   if (msg.type==='cc-probe') {
     reply(true);
     if (!enabled && msg.enabled) void configure();
-    return;
-  }
-  if (msg.type==='line-updated' && currentVideoId()===msg.videoId && !pausedId) {
-    const index=playback.track?.rows.findIndex(row=>row.start===msg.start && row.text===msg.text);
-    if (index>=0) {
-      playback.done.set(index,msg.translation);
-      playback.skipped.delete(index);
-      if (playback.track===playback.savedTrack) playback.track.rows[index].translation=msg.translation;
-    }
-    if (cacheTimes.get(msg.text)===msg.start) cache.set(msg.text,msg.translation);
     return;
   }
   if (msg.type==='removed') {
@@ -206,7 +196,7 @@ function videoTitle() {
 }
 
 function newPlayback() {
-  return {track:null,done:new Map(),skipped:new Map(),refill:true,retry:0,limit:20,busy:false};
+  return {track:null,done:new Map(),skipped:new Map(),refill:true,retry:0,limit:200,inflight:new Map(),pending:new Set()};
 }
 
 function batchFailure(state,indices,result) {
@@ -239,16 +229,24 @@ function batchFailure(state,indices,result) {
   if (state.last!==index && !state.done.has(state.last) && !state.skipped.has(state.last)) state.retry=0;
 }
 async function fill(state,indices) {
-  state.busy=Date.now();
-  state.requested=indices;
+  const urgent=indices.includes(state.last);
+  state.inflight.set(indices,{start:Date.now(),urgent});
+  for (const i of indices) state.pending.add(i);
   const {track}=state;
   try {
     const result=await chrome.runtime.sendMessage({
-      type:'batch',urgent:indices.includes(state.last),playhead:track.rows[state.last]?.start,videoId:track.videoId,title:videoTitle(),track:track.track,
+      type:'batch',urgent,playhead:track.rows[state.last]?.start,videoId:track.videoId,title:videoTitle(),track:track.track,
       hydrate:!state.registered,rows:state.registered?undefined:track.rows,
       items:indices.map(i=>track.rows[i])
     });
     if (playback!==state || !chrome.runtime.id) return;
+    state.latency=ccTimeline.observeLatency(state.latency,result);
+    if (result && fullSpeed) state.limit=ccSemantic.nextLimit(state.limit,result);
+    if (result?.timeline) {
+      state.savedTrack=result.timeline;
+      state.track=null;
+      return;
+    }
     if (result?.singleOnly) {singleCue=true;return;}
     if (result?.cached?.length) {
       for (const [i,translation] of result.cached) {
@@ -278,7 +276,7 @@ async function fill(state,indices) {
     } else {
       state.registered=true;
       state.misses=0;
-      state.limit=Math.min(20,state.limit*3);
+      if (!fullSpeed || state.limit===1 && !result?.modelMs) state.limit=200;
       state.attempt=undefined;
       state.retry=0;
       state.error='';
@@ -288,7 +286,8 @@ async function fill(state,indices) {
     state.registered=false;
     batchFailure(state,indices,{error:disconnected});
   } finally {
-    state.busy=false;
+    state.inflight.delete(indices);
+    for (const i of indices) state.pending.delete(i);
     // Never paint a response directly: the viewer may have sought elsewhere.
     if (playback===state && chrome.runtime.id) tick();
   }
@@ -306,6 +305,15 @@ async function restoreTrack(videoId,state) {
     state.nextLookup=Date.now()+5000;
   }
 }
+function preferredTrack(tracks,current) {
+  let best=current;
+  for (const t of tracks) {
+    if (!ccSemantic.englishTrack(t.track)) continue;
+    if (!best || ccSemantic.trackRank(t.track)>ccSemantic.trackRank(best.track) ||
+        (t.track===best.track && best===current)) best=t;
+  }
+  return best;
+}
 function timedCue(videoId,text,cc) {
   const tracks=ccTimeline.available(videoId,video);
   const ms=video.currentTime*1000;
@@ -316,46 +324,20 @@ function timedCue(videoId,text,cc) {
   if ((active || tracks[0]) && !ccSemantic.englishTrack((active || tracks[0]).track))
     return {text:''};
   if (!Number.isFinite(ms) || video.duration===Infinity || player.classList.contains('ytp-live')) return false;
-  if (!tracks.length && (cc==='true'||text)) {
-    ccTimeline.recover(videoId);
-    if (playback.savedTrack) tracks.push(playback.savedTrack);
-    else if (preload && fullSpeed && !playback.checkedStorage && Date.now()>=(playback.nextLookup||0))
-      void restoreTrack(videoId,playback);
-  }
-  let candidate, boundary;
-  for (const track of tracks) {
-    if (!ccSemantic.englishTrack(track.track)) continue;
-    const index=ccTimeline.indexAt(track.rows,ms);
-    const cue=track.rows[index];
-    // The player can keep the previous line on screen briefly at cue boundaries.
-    const previous=track.rows[index-1];
-    const lagging=track===playback.track && previous && ms-previous.end<=250 &&
-      text && ccTimeline.matches(previous.text,text);
-    if (!cue || cue.start>ms) {
-      // Start before the first line is visible when CC has one unambiguous track.
-      if (!text && cc==='true' && tracks.length===1 && preload && (cue || fullSpeed))
-        boundary={track,index,cue:null};
-      if (lagging) boundary={track,index,cue:null};
-      if (!text && cc==='true' && track===playback.track) boundary={track,index,cue:null};
-      continue;
+  const track=preferredTrack(tracks,playback.savedTrack || playback.track);
+  if (!track) {
+    if (cc==='true'||text) {
+      ccTimeline.recover(videoId);
+      if (!playback.checkedStorage && Date.now()>=(playback.nextLookup||0))
+        void restoreTrack(videoId,playback);
     }
-    if (lagging) boundary={track,index,cue};
-    const native=track.track.startsWith('native:');
-    if (text && ccTimeline.matches(cue.text,text)) {
-      if (cue.text===text) {candidate={track,index,cue};break;}
-      candidate ??= {track,index,cue};
-    } else if (!text && (native || (track===playback.track && cc==='true'))) {
-      candidate={track,index,cue};
-      break;
-    }
+    return false;
   }
-  candidate ??= boundary;
-  if (!candidate && fullSpeed && preload && cc==='true' && !text && tracks.length===1) {
-    const track=tracks[0],index=ccTimeline.indexAt(track.rows,ms);
-    candidate={track,index,cue:track.rows[index]?.start<=ms?track.rows[index]:null};
-  }
-  if (!candidate) return false;
-  const {track,index,cue}=candidate;
+  // A second English track may wrap the same speech differently. Use one
+  // clock for playback, scheduling and storage, even during gaps between cues.
+  if (!text && cc!=='true' && !track.track.startsWith('native:')) return false;
+  const index=ccTimeline.indexAt(track.rows,ms);
+  const cue=track.rows[index]?.start<=ms?track.rows[index]:null;
   if (playback.track!==track) {
     const restored=track===playback.savedTrack;
     playback=newPlayback();
@@ -376,19 +358,20 @@ function timedCue(videoId,text,cc) {
     state.attempt=undefined;
   }
   state.last=index;
-  if (!state.busy && Date.now()>=state.retry) {
-    const indices=ccTimeline.plan(track.rows,index,state.done,{
-      ms,rate:video.playbackRate,refill:state.refill,skipped:state.skipped,
-      count:preload?20:1,fullSpeed:preload && fullSpeed
-    });
-    if (!preload && !cue) indices.length=0;
-    if (indices.length) {
-      state.refill=true;
-      const batch=singleCue || state.limit===1 ? indices.slice(0,1) : ccSemantic.align(track.rows,indices,
-        i=>state.done.has(i) || state.skipped.has(i),20);
-      void fill(state,batch);
-    } else {
-      state.refill=false;
+  if (Date.now()>=state.retry && !stopped) {
+    const full=preload && fullSpeed;
+    const urgent=cue && !state.done.has(index) && !state.pending.has(index) && !state.skipped.has(index);
+    const canInterrupt=urgent && state.registered && ![...state.inflight.values()].some(r=>r.urgent);
+    if (!state.inflight.size || canInterrupt) {
+      const indices=ccTimeline.plan(track.rows,index,state.done,{
+        ms,rate:video.playbackRate,refill:state.refill,skipped:state.skipped,latency:state.latency,
+        count:preload?20:1,fullSpeed:full,pending:state.pending,cap:singleCue?1:state.limit
+      });
+      if (!preload && !cue) indices.length=0;
+      if (indices.length) {
+        state.refill=true;
+        void fill(state,indices);
+      } else if (!state.inflight.size) state.refill=false;
     }
   }
   const error=state.skipped.get(index) || (state.retryIndex===index && Date.now()<state.retry && state.error);
@@ -407,6 +390,11 @@ async function request(text, version, videoId) {
   }
   if (!chrome.runtime.id || generation !== version) return;
   busy = false;
+  if (result?.timeline) {
+    playback.savedTrack=result.timeline;
+    tick();
+    return;
+  }
   if (result?.translation) {
     if (cache.size >= 500) {
       const oldest=cache.keys().next().value;
@@ -471,8 +459,8 @@ function tick() {
     generation++;
     busy=false;
   }
-  if (playback.busy && now-playback.busy>35000) {
-    playback={...playback,done:new Map(playback.done),busy:false,registered:false};
+  if ([...playback.inflight.values()].some(r=>now-r.start>190000)) {
+    playback={...playback,done:new Map(playback.done),inflight:new Map(),pending:new Set(),registered:false};
   }
   if (stopped && now >= retryAt) { if (overlay.isConnected) hide(); return; }
   const lines = [];
@@ -556,12 +544,6 @@ function wake(event) {
         playback.refill=true;
       }
     }
-  }
-  if (event?.type==='seeked' && event.target===video && playback?.busy && playback.track) {
-    const index=ccTimeline.indexAt(playback.track.rows,video.currentTime*1000);
-    // A wait for shared work at the old position must not block the new cue.
-    if (!playback.done.has(index) && !playback.requested?.includes(index))
-      playback={...playback,busy:false,refill:true};
   }
   if (!stopped && errorText===disconnected) retryAt=0;
   if (playback?.error===disconnected) playback.retry=0;

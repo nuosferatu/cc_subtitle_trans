@@ -33,3 +33,21 @@ select{appearance:none;text-overflow:ellipsis;padding-right:25px;background-imag
 .seg button[aria-pressed=true]{background:var(--accent);color:white;box-shadow:0 1px 3px #0002}
 output{font-size:12px;color:var(--error)}
 output:empty{display:none}
+
+.taskButton{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;color:var(--link);flex:none}
+.taskButton:disabled{cursor:default}
+.taskButton svg{width:27px;height:27px;fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.taskButton .rim{stroke:var(--line)}
+.taskButton .bolt{fill:currentColor}
+.taskButton :is(.stop,.arc,.check),.taskButton:is([data-state=running],[data-state=done]) .bolt{display:none}
+.taskButton[data-state=running] .stop{display:block;fill:#ef4444}
+.taskButton[data-progress=true]:not([data-state=done]) .arc{display:block;stroke:var(--accent);stroke-dasharray:100;transition:stroke-dashoffset .35s ease}
+.taskButton[data-unknown=true] .rim{stroke-dasharray:3 4}
+.taskButton[data-state=done] :is(.check,.rim){display:block;stroke:#20ae75}
+@media(prefers-reduced-motion:reduce){.taskButton .arc{transition:none!important}}
+.taskButton:enabled:is(:hover,:focus-visible){background:var(--accent);color:white}
+.taskButton:enabled:is(:hover,:focus-visible) .rim{stroke:#ffffff60}
+.taskButton[data-state=idle]:enabled:is(:hover,:focus-visible) .arc{stroke:white}
+.taskButton[data-state=running]:enabled:is(:hover,:focus-visible){background:color-mix(in srgb,#ef4444 18%,var(--card));box-shadow:0 0 0 1px var(--error)}
+.taskButton[data-state=running]:enabled:is(:hover,:focus-visible) .rim{stroke:var(--line)}
+.taskButton[data-state=idle]:disabled{opacity:.38}

@@ -479,26 +479,55 @@ assert.deepEqual([0.5,1,2,4].map(rate=>planned(16,{rate})),[20,10,5,3]);
 assert.equal(planned(3,{ms:1000}),1);
 assert.equal(planned(21,{count:23}),2);
 assert.equal(planned(12,{count:20,refill:false,rate:5}),1);
+const fast=timeline.observeLatency(undefined,{modelMs:1400,modelCues:5});
+const slow=timeline.observeLatency(undefined,{modelMs:9000,modelCues:5});
+assert.equal(timeline.observeLatency(slow,{cached:[1]}),slow);
+assert.equal(timeline.observeLatency(fast,{modelMs:0,modelCues:1}),fast);
+assert.ok(timeline.observeLatency(slow,{modelMs:1400,modelCues:5})>fast);
+assert.deepEqual([fast,3000,slow].map(latency=>planned(8,{latency})),[10,5,3]);
+assert.equal(planned(0,{latency:fast}),1);
+assert.equal(planned(2,{latency:fast}),1);
+assert.equal(planned(8,{latency:slow,rate:2}),1);
+assert.equal(planned(11,{latency:slow,count:20,refill:false,rate:2}),1);
+assert.equal(planned(11,{latency:fast,count:20,refill:false,rate:2}),0);
 const gap=buffered(35);
 gap.delete(1);
 assert.deepEqual([...timeline.plan(rows,0,gap,{fullSpeed:true})],[1]);
 gap.delete(0);
 assert.deepEqual([...timeline.plan(rows,0,gap,{fullSpeed:true})],[0]);
+const episode=Array.from({length:850},(_,i)=>({start:i*1000,end:(i+1)*1000,text:'Cue '+i}));
+const fullPlan=(ready,extra={})=>timeline.plan(episode,0,buffered(ready),{fullSpeed:true,...extra});
+assert.deepEqual([0,4,5,14,15,30,60,120,240].map(n=>fullPlan(n).length),[1,1,5,5,10,20,50,100,200]);
+assert.equal(fullPlan(240,{rate:2}).length,100);
+assert.equal(fullPlan(240,{latency:9000}).length,50);
+assert.equal(fullPlan(240,{cap:80}).length,80);
+assert.equal(fullPlan(15,{pending:new Set(fullPlan(15))}).length,0);
+const waitingIds=new Set(fullPlan(240));
+const secondWave=fullPlan(240,{pending:waitingIds});
+assert.equal(secondWave.length,0);
+assert.deepEqual([...timeline.plan(episode,740,buffered(240),{fullSpeed:true,pending:waitingIds})],[740]);
+assert.equal(fullPlan(240,{count:20,fullSpeed:false}).length,0);
 const slowRows=rows.map((r,i)=>({...r,start:i*30000,end:(i+1)*30000}));
-assert.equal(timeline.plan(slowRows,0,buffered(2),{fullSpeed:true}).length,3);
+assert.equal(timeline.plan(slowRows,0,buffered(2),{fullSpeed:true}).length,50);
 const longRows=rows.map(r=>({...r,text:'a'.repeat(1500)}));
-assert.equal(timeline.plan(longRows,0,buffered(21),{fullSpeed:true}).length,4);
+assert.equal(timeline.plan(longRows,0,buffered(21),{fullSpeed:true}).length,12);
 const known=new Set([0,6,39,68,73]);
 const order=[];
 for (;;) {
   const batch=timeline.plan(rows,67,known,{count:4,fullSpeed:true});
   if (!batch.length) break;
-  assert.ok(batch.length<=20);
+  assert.ok(batch.length<=200);
   order.push(...batch);
   for (const i of batch) known.add(i);
 }
 assert.deepEqual(order,Array.from({length:80},(_,i)=>(i+67)%80).filter(i=>![0,6,39,68,73].includes(i)));
 assert.deepEqual([...timeline.plan(rows,80,new Set([0,1]),{fullSpeed:true})].slice(0,2),[2,3]);
+const tailDone=new Set([74,75,76,77,78,79,72]);
+const reversePlan=pending=>[...timeline.plan(rows,74,tailDone,{fullSpeed:true,cap:3,pending})];
+assert.deepEqual(reversePlan(),[70,71,73]);
+assert.deepEqual(reversePlan(new Set([70,71,73])),[]);
+for (const id of [70,71,73]) tailDone.add(id);
+assert.deepEqual(reversePlan(),[67,68,69]);
 assert.equal(timeline.indexAt(rows,1799),0);
 assert.equal(timeline.indexAt(rows,1800),1);
 assert.equal(timeline.indexAt(rows,2000),1);
@@ -511,11 +540,11 @@ assert.equal(timeline.parse(JSON.stringify({events:[
   {tStartMs:200,dDurationMs:1,segs:[{utf8:'\n'}]},
   {tStartMs:600,dDurationMs:1000,segs:[{utf8:'two'}]}
 ]}))[0].end,600);
-let adjustPlayback,updateCue;
+let adjustPlayback;
 let sequence=[],inflight=0,hold,finish,ccOn=true,malformed=false;
 const mockChrome={
   storage:{local:{get:async d=>({...d,enabled:true})},onChanged:{addListener(fn){adjustPlayback=fn;}}},
-  runtime:{id:'test',getURL:s=>s,onConnect:{addListener(fn){connect=fn;}},onMessage:{addListener(fn){updateCue=fn;}},async sendMessage(msg){
+  runtime:{id:'test',getURL:s=>s,onConnect:{addListener(fn){connect=fn;}},onMessage:{addListener(){}},async sendMessage(msg){
     if (msg.type==='translate') return {translation:'fallback'};
     assert.equal(msg.type,'batch');
     assert.equal(++inflight,1);
@@ -642,14 +671,11 @@ seek(15);await flush();
 assert.equal(upper.textContent,'译Caption 15.');
 seek(14);await flush();
 assert.equal(upper.textContent,'译Caption 14.');
-updateCue({type:'line-updated',videoId:'testVIDEO01',start:28000,text:'Caption 14.',translation:'重译成功'});
-tick();
-assert.equal(upper.textContent,'重译成功');
 assert.equal(timeline.parse(JSON.stringify({events:[null,
   {tStartMs:0,segs:[{utf8:'a'.repeat(1501)}]},
   {tStartMs:2000,dDurationMs:1900,segs:[null,{utf8:'next'}]}
 ]}))[0].text,'next');
-// A failed multi-cue group must stay skipped as playback advances through it.
+// With preloading disabled, adjacent fragments do not expand the current request.
 const fragments=['We found','a better way.','Next sentence.'];
 captureTrack({detail:JSON.stringify({videoId:'testVIDEO01',track:'en',body:JSON.stringify({
   events:fragments.map((utf8,i)=>({tStartMs:i*2000,dDurationMs:1800,segs:[{utf8}]}))
@@ -657,7 +683,7 @@ captureTrack({detail:JSON.stringify({videoId:'testVIDEO01',track:'en',body:JSON.
 let dispatched=0;
 mockChrome.runtime.sendMessage=async msg=>{
   if (msg.items?.[0].start===0 && ++dispatched===1) {
-    assert.equal(msg.items.length,2);
+    assert.equal(msg.items.length,1);
     return {exhausted:true,format:true,error:'缺少一行'};
   }
   return normalBatch(msg);
@@ -670,23 +696,51 @@ async function playFragment(i) {
 await playFragment(0);
 assert.match(upper.textContent,/翻译错误/);
 await playFragment(1);
-assert.match(upper.textContent,/翻译错误/);
+assert.equal(upper.textContent,'译a better way.');
 assert.equal(dispatched,1);
 await playFragment(2);
 assert.equal(upper.textContent,'译Next sentence.');
 await playFragment(0);
 assert.equal(upper.textContent,'译We found');
 assert.equal(dispatched,2);
-console.log('Timeline, prefetch, seek, full speed and fallback PASS');
+// Start with cached buffer and hold one large batch while the viewer seeks.
+const heldBatches=[];
+mockChrome.runtime.sendMessage=async msg=>{
+  if (msg.hydrate) return {cached:Array.from({length:240},(_,i)=>[i,'缓存'+i])};
+  return new Promise(resolve=>heldBatches.push({msg,resolve:()=>resolve({
+    ok:true,translations:msg.items.map(c=>'译'+c.text)
+  })}));
+};
+adjustPlayback({preloadMode:{newValue:'full'}},'local');
+captureTrack({detail:JSON.stringify({videoId:'testVIDEO01',track:'en',body:JSON.stringify({
+  events:episode.map(r=>({tStartMs:r.start,dDurationMs:1000,segs:[{utf8:r.text}]}))
+})})});
+video.currentTime=0;
+line.textContent='Cue 0';
+tick();await flush();tick();tick();
+assert.deepEqual(heldBatches.map(({msg})=>[msg.items[0].start,msg.items.length]),[[240000,200]]);
+video.currentTime=740;
+line.textContent='Cue 740';
+tick();tick();
+assert.equal(heldBatches.length,2);
+assert.equal(heldBatches[1].msg.urgent,true);
+assert.equal(heldBatches[1].msg.items.length,1);
+heldBatches[1].resolve();await flush();
+assert.equal(upper.textContent,'译Cue 740');
+adjustPlayback({preloadMode:{newValue:'off'}},'local');
+heldBatches[0].resolve();await flush();
+assert.equal(heldBatches.length,2);
+assert.equal(upper.textContent,'译Cue 740');
+console.log('Timeline, serial prefetch, urgent seek, full speed and fallback PASS');
 
 
 const model=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\n({promptRows,translateRows,parseTranslations})',{
-  AbortSignal,CCPi:{translate:async payload=>{
+  AbortSignal,TextEncoder,CCPi:{translate:async payload=>{
     assert.equal(payload.key,'fake');
     assert.match(payload.messages[0].content,/from English into 简体中文/);
     const input=JSON.parse(payload.messages[1].content);
     assert.deepEqual(input.reference.map(c=>c.id),[1,2,5,6]);
-    const translations=input.groups.flatMap(g=>g.cues.map(({id})=>({id,text:'译'+id})));
+    const translations=input.cues.map(({id})=>({id,text:'译'+id}));
     return {reason:'stop',content:JSON.stringify({translations})};
   }}
 });
@@ -699,29 +753,58 @@ assert.equal(model.promptRows(rows,[20,21],0).reference.length,0);
 assert.equal((await model.translateRows('fake','简体中文',rows,[3,4],2,'English')).get(3),'译3');
 const fullRows=Array.from({length:120},(_,i)=>({text:'London '+i,translation:'旧译文'}));
 assert.equal(model.promptRows(fullRows,[60],50).reference.length,100);
+const oversized=Array.from({length:1300},(_,id)=>({text:'片'.repeat(450)+id,translation:'never send'}));
+for (const count of [50,'global']) {
+  const targets=[0,210,420,620,820,1020,1299];
+  const {limited,reference}=model.promptRows(oversized,targets,count);
+  assert.ok(limited && Buffer.byteLength(JSON.stringify(reference))<=768*1024);
+  assert.ok(reference.every((r,i)=>!r.translation && (!i || reference[i-1].id<r.id)));
+  for (const id of targets) assert.ok(reference.some(r=>Math.abs(r.id-id)===1));
+}
+assert.deepEqual(model.promptRows(oversized,[640],'global'),model.promptRows(oversized,[650],'global'));
+const tailA=model.promptRows(oversized,[1299],'global');
+const tailB=model.promptRows([...oversized,{text:'New live cue'}],[1300],'global');
+assert.ok(tailA.first_id>0 && tailA.first_id===tailB.first_id);
+assert.deepEqual(tailA.reference,tailB.reference.slice(0,-1));
+assert.ok(Buffer.byteLength(JSON.stringify(tailB))<=768*1024);
 const captured=[];
-const checkContext=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,CCPi:{translate:async({messages})=>{
-  assert.ok(!JSON.stringify(messages).includes('旧译文'));
+const checkContext=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,TextEncoder,CCPi:{translate:async({messages})=>{
+  assert.ok(!JSON.stringify(messages.slice(0,-1)).includes('旧译文'));
   captured.push(messages);
   const task=JSON.parse(messages.at(-1).content);
-  const id=task.groups[0].cues[0].id;
-  const content=JSON.stringify({translations:[{id,text:'译文'}],terms:[{source:'London',kind:'place',translation:'伦敦'},{source:'不存在',kind:'name'}]});
+  const translations=task.cues.map(({id})=>({id,text:'译文'}));
+  const content=JSON.stringify({translations,terms:[{source:'London',kind:'place',translation:'伦敦'},{source:'不存在',kind:'name'}]});
   return {reason:'stop',content};}
 }});
-const hints={terms:[],onTerms(terms){this.terms=terms;}};
-for(const [i,count] of [[60,'global'],[70,'global'],[11,0]]) {
-  await checkContext('fake','简体中文',fullRows,[i],count,'English',undefined,hints);
+for(const [i,count] of [[60,'global'],[70,'global'],[11,0],[15,50]]) {
+  await checkContext('fake','简体中文',fullRows,[i],count,'English');
 }
 assert.deepEqual(JSON.parse(captured[0][1].content).reference,fullRows.map(r=>r.text));
 assert.deepEqual(captured[0].slice(0,2),captured[1].slice(0,2));
-assert.deepEqual(JSON.parse(captured[1][2].content).terms,[{source:'London',kind:'place'}]);
-assert.equal(JSON.parse(captured[2][1].content).terms,undefined);
+assert.ok(captured.every(request=>!JSON.stringify(request).includes('outputExample')));
+await checkContext('fake','简体中文',[...fullRows,{text:'New live cue'}],[120],'global');
+assert.ok(captured.at(-1)[1].content.startsWith(captured[0][1].content.slice(0,-2)));
+const neighborsAt=i=>JSON.parse(captured.at(i).at(-1).content).neighbors;
+assert.deepEqual(neighborsAt(0),[55,56,57,58,59,61,62,63,64,65].map(id=>({id,...fullRows[id]})));
+assert.equal(neighborsAt(2),undefined);
+assert.deepEqual(neighborsAt(3).map(n=>n.id),[10,11,12,13,14,16,17,18,19,20]);
+assert.deepEqual(neighborsAt(4).map(n=>n.id),[115,116,117,118,119]);
+await checkContext('fake','简体中文',fullRows,[1,2,5,22],50);
+assert.deepEqual(neighborsAt(-1).map(n=>n.id),[0,3,4,6,7,8,9,10,17,18,19,20,21,23,24,25,26,27]);
+await checkContext('fake','简体中文',fullRows.map(r=>({...r,translation:'长'.repeat(3000)})),[60],'global');
+assert.ok(Buffer.byteLength(JSON.stringify(neighborsAt(-1)))<=32768);
+assert.deepEqual(neighborsAt(-1).map(n=>n.id),[58,59,61]);
+for (const request of captured) {
+  assert.ok(!('terms' in JSON.parse(request.at(-1).content)));
+  assert.doesNotMatch(request[0].content,/glossary|list up to 5|source-language hints/i);
+  assert.doesNotMatch(JSON.stringify(request),/伦敦|不存在/);
+}
 assert.deepEqual(JSON.parse(captured[2][1].content).reference,[]);
 await assert.rejects(checkContext('fake','简体中文',fullRows,[1,2],0),/只能翻译一条/);
 const unusual='he said "hello"\nC:\\folder {test}';
 let reason='stop';
-const probe=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,CCPi:{translate:async({messages})=>{
-  assert.equal(JSON.parse(messages[1].content).groups[0].cues[0].text,unusual);
+const probe=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,TextEncoder,CCPi:{translate:async({messages})=>{
+  assert.equal(JSON.parse(messages[1].content).cues[0].text,unusual);
   return {reason,content:'{"translations":[{"id":0,"text":"成功"}]}'};
 }}});
 const probeCall=()=>probe('fake','简体中文',[{text:unusual}],[0],0);
@@ -730,14 +813,18 @@ reason='length';
 await assert.rejects(probeCall,/截断/);
 const blankRefs=[undefined,'','   ',null,42].map(translation=>({text:'source',translation}));
 assert.ok(model.promptRows([...blankRefs,{text:'target'}],[5],5,true).reference.every(r=>!('translation' in r)));
-const parsedLines=translations=>model.parseTranslations(JSON.stringify({translations}),[[3,4]]);
+await checkContext('fake','简体中文',[...blankRefs,{text:'target'},{text:'next',translation:'...'}],[5],50);
+assert.equal(neighborsAt(-1),undefined);
+const parsedLines=translations=>model.parseTranslations(JSON.stringify({translations}),[3,4]);
 const lineA={id:3,text:'甲'},lineB={id:4,text:'乙'};
 assert.equal(parsedLines([lineA,lineB]).get(4),'乙');
 for(const bad of [[lineA],[lineB,lineA],[lineA,lineB,lineB],[lineA,lineB,{id:5,text:'多余'}],
   [lineA,{id:4,text:' '}],[lineA,{id:4,text:'甲\n乙'}],[lineA,{id:'4',text:'错位'}]]) {
-  assert.throws(()=>parsedLines(bad),e=>e.format && !e.partial?.size);
+  assert.throws(()=>parsedLines(bad),e=>e.format);
 }
-assert.throws(()=>model.parseTranslations('{"8":"unfinished',[[8]]),e=>e.malformed);
+assert.throws(()=>model.parseTranslations('{"8":"unfinished',[8]),e=>e.malformed);
+assert.throws(()=>parsedLines([lineA,lineB,lineB]),e=>e.partial?.size===1 && e.partial.get(3)==='甲');
+assert.throws(()=>parsedLines([lineB,lineA]),e=>e.format && !e.partial);
 console.log('Context and strict DeepSeek response validation PASS');
 
 let icon,activate;
@@ -783,10 +870,10 @@ const exampleTranslations=['我真正想做的','是创造一个世界','让玩�
   '我认为这款游戏','如此成功的原因','在于它的关卡设计。','而这就是','我今天想谈的内容。'];
 let modelCalls=[],replyMode='valid';
 const semanticTest=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+
- '\n({ccSemantic,translateRows})',{AbortSignal,CCPi:{translate:async({messages})=>{
+ '\n({ccSemantic,translateRows})',{AbortSignal,TextEncoder,CCPi:{translate:async({messages})=>{
     const input=JSON.parse(messages[1].content);
    modelCalls.push({input,messages});
-   const translations=input.groups.flatMap(g=>g.cues.map(({id})=>({id,text:exampleTranslations[id]})));
+   const translations=input.cues.map(({id})=>({id,text:exampleTranslations[id]}));
    if (replyMode==='missing' || replyMode==='recover' && modelCalls.length===1) translations.shift();
    if (replyMode==='fragment') translations[0].text='在本视频中。我';
    if (replyMode==='connector') translations[0].text='游戏开发职业系统。但是';
@@ -796,18 +883,16 @@ const semanticTest=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')
    return {reason:'stop',content};}
  }});
 const semanticRun=()=>semanticTest.translateRows('fake','简体中文',exampleRows,allIds,15);
-const alignExample=(ids,block=()=>false,limit=20)=>Array.from(semanticTest.ccSemantic.align(exampleRows,ids,block,limit));
-assert.deepEqual(alignExample([0]),[0,1,2]);
-assert.deepEqual(alignExample([1]),[0,1,2]);
-assert.deepEqual(alignExample([1],i=>i===0),[1,2]);
-assert.deepEqual(alignExample([0,1,2,3],undefined,4),[0,1,2]);
-assert.deepEqual(alignExample([6]),[6,7]);
 const semanticOutput=await semanticRun();
 assert.deepEqual([...semanticOutput.keys()],allIds);
 assert.equal(semanticOutput.get(7),'我今天想谈的内容。');
-assert.deepEqual(modelCalls[0].input.groups.map(g=>g.required_lines),[3,3,2]);
-assert.equal(modelCalls[0].input.groups[0].cues[0].duration_ms,2000);
-assert.equal(modelCalls[0].input.groups[0].cues[0].characters,exampleRows[0].text.length);
+assert.equal(modelCalls[0].input.required_lines,8);
+assert.equal(modelCalls[0].input.groups,undefined);
+assert.deepEqual(modelCalls[0].input.cues.map(c=>c.id),allIds);
+assert.equal(modelCalls[0].input.cues[7].start_ms,14000);
+assert.equal(modelCalls[0].input.cues[7].end_ms,16000);
+assert.equal(modelCalls[0].input.cues[0].duration_ms,2000);
+assert.equal(modelCalls[0].input.cues[0].characters,exampleRows[0].text.length);
 for (replyMode of ['fragment','connector','repeat','uneven']) {
   modelCalls=[];
   const output=await semanticRun();
@@ -818,17 +903,18 @@ for (replyMode of ['fragment','connector','repeat','uneven']) {
 for (replyMode of ['missing','malformed','recover']) {
   modelCalls=[];
   if (replyMode==='recover') assert.equal((await semanticRun()).size,8);
-  else await assert.rejects(semanticRun,e=>e.format && (replyMode==='malformed' || e.partial.size===5));
+  else await assert.rejects(semanticRun,e=>e.format && (replyMode==='malformed' || e.partial.size===7));
   assert.equal(modelCalls.length,2);
   assert.equal(modelCalls[1].messages.length,3);
   if (replyMode!=='malformed') {
-    assert.deepEqual(modelCalls[1].input.groups.map(g=>g.group_id),[0]);
+    assert.deepEqual(modelCalls[1].input.cues.map(c=>c.id),[0]);
     assert.equal(modelCalls[1].input.reference[0].translation,undefined);
+    assert.deepEqual(modelCalls[1].input.neighbors,[1,2,3,4,5].map(id=>({
+      id,text:exampleRows[id].text,translation:exampleTranslations[id]
+    })));
   }
 }
-exampleRows[0].end=1000;
-assert.deepEqual(alignExample([0]),[0]);
-console.log('Sentence grouping, metadata, single retry, partial recovery and cache boundaries PASS');
+console.log('Flat cues, timing metadata, single retry and partial recovery PASS');
 
 replyMode='valid';
 modelCalls=[];
@@ -838,6 +924,21 @@ const skillPrompt=modelCalls[0].messages[0].content;
 assert.match(skillPrompt,/literal identifiers/);
 assert.match(skillPrompt,/original cues/);
 assert.match(skillPrompt,/required_lines/);
-const missingSDK=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal});
+// Cache gaps, speaker labels, abbreviations, punctuation, pauses and length do not
+// split, truncate or expand the IDs picked by the scheduler.
+const mixedRows=exampleRows.map((r,i)=>({...r,start:i*5000,end:i*5000+1000}));
+mixedRows[0].text='Dr.';
+mixedRows[2].text='>> Alice: '+ 'text '.repeat(110);
+for (const ids of [[0],[1,3,7],allIds]) {
+  modelCalls=[];
+  await semanticTest.translateRows('fake','简体中文',mixedRows,ids,50);
+  assert.equal(modelCalls.length,1);
+  const task=modelCalls[0].input;
+  assert.deepEqual(task.cues.map(c=>c.id),ids);
+  assert.equal(task.required_lines,ids.length);
+  assert.equal(task.groups,undefined);
+  assert.deepEqual(task.reference.map(c=>c.id),allIds.filter(id=>!ids.includes(id)));
+}
+const missingSDK=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,TextEncoder});
 await assert.rejects(missingSDK('fake','简体中文',exampleRows,[0],0),/Pi SDK 未加载/);
 console.log('Pi-only translation with both subtitle skills PASS');

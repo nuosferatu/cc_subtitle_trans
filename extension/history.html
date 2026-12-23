@@ -18,7 +18,7 @@
 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m7 12 3.5 3.5L17 9"/></svg></button>
 <button id="clearAll" hidden disabled title="取消全选" aria-label="取消全选">
 <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7 12h10"/></svg></button>
-<button id="downloadSelected" hidden disabled title="全速下载" aria-label="全速下载">
+<button id="downloadSelected" hidden disabled title="全速加载" aria-label="全速加载">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path class="bolt" d="M14 2 4 14h7l-1 8 10-12h-7z"/><rect class="stop" x="5" y="5" width="14" height="14" rx="2"/></svg></button>
 <button id="eraseSelected" hidden disabled title="删除所有译文" aria-label="删除所有译文" data-icon="eraser"></button>
 <button id="deleteSelected" hidden disabled title="删除视频记录" aria-label="删除视频记录" data-icon="delete"></button>
@@ -30,19 +30,11 @@
 <div class="card empty" id="empty">暂无翻译记录</div>
 <article class="card" hidden>
 <div id="meta">
-<div class="row"><h2></h2>
-<a class="icon" data-icon="external" id="watch" target="_blank" rel="noopener noreferrer" title="在 YouTube 打开视频" aria-label="打开视频"></a>
+<div class="row"><h2><a id="watch" target="_blank" rel="noopener noreferrer"></a></h2>
 <button class="icon" id="remove" data-icon="delete" title="删除视频记录" aria-label="删除视频记录"></button></div>
 <div class="row stats"><select id="variant" aria-label="翻译方向"></select>
-<button class="icon" id="eraseDirection" data-icon="eraser" title="删除当前方向的译文" aria-label="删除当前方向的译文" disabled></button>
-<button type="button" id="manual" class="taskButton" disabled aria-label="翻译全部字幕">
-<svg viewBox="0 0 32 32" aria-hidden="true">
-<circle class="rim" cx="16" cy="16" r="14"/>
-<circle class="arc" cx="16" cy="16" r="14" pathLength="100" transform="rotate(-90 16 16)"/>
-<path class="bolt" d="M18 6.8 9 17h6l-1.2 8.2L23 14.6h-6z"/>
-<rect class="stop" x="11" y="11" width="10" height="10" rx="2"/>
-<path class="check" d="m9.5 16 4.5 4.5 8.5-9"/>
-</svg></button></div>
+<button type="button" id="manual" class="taskButton" disabled aria-label="翻译全部字幕"></button>
+<button class="icon" id="eraseDirection" data-icon="eraser" title="删除当前方向的译文" aria-label="删除当前方向的译文" disabled></button></div>
 <output id="manualNotice" role="status"></output>
 <details id="usage"><summary></summary><div id="usageDetails"></div></details>
 </div>
@@ -52,16 +44,12 @@
 </div>
 <label class="search"><span data-icon="search"></span><input type="search" id="query" aria-label="搜索字幕" placeholder="搜索原文或译文"></label>
 </div>
-<template id="retryLine">
-<button type="button" class="icon retryLine" title="重新翻译这一句" aria-label="重新翻译这一句">
-<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-<path d="M21 4v6h-6M3 20v-6h6M21 10a9 9 0 0 0-16-3M3 14a9 9 0 0 0 16 3"/>
-</svg></button>
-</template>
 <div id="lines"></div>
 </article>
 </main>
 <script src="ui.js"></script>
+<script src="semantic.js"></script>
 <script src="cache.js"></script>
+<script src="task.js"></script>
 <script src="history.js"></script>
 </html>

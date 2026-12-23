@@ -11,8 +11,10 @@
 <form inert>
 <div class="languages">
 <strong>英文</strong><span data-icon="arrow"></span><strong>简体中文</strong>
+<button type="button" id="download" class="taskButton" disabled title="请打开 YouTube 视频" aria-label="全速加载"></button>
 <label><input id="enabled" type="checkbox" role="switch">开启翻译</label>
 </div>
+<output id="downloadNotice" role="status"></output>
 <section class="scene" aria-label="字幕预览">
 <div id="preview"><span id="translationSample"></span><span id="sourceSample"></span></div></section>
 <div class="tabs seg" role="group" aria-label="字幕选项">
@@ -77,4 +79,6 @@
 <script src="settings.js"></script>
 <script src="sizing.js"></script>
 <script src="popup.js"></script>
+<script src="task.js"></script>
+<script src="download.js"></script>
 </html>

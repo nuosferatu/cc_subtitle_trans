@@ -7,13 +7,13 @@ const here=dirname(fileURLToPath(import.meta.url));
 const vendor=join(here,'../../extension/vendor');
 const {outputFiles,metafile}=await build({
   define:{process:'undefined'},absWorkingDir:here, entryPoints:['engine.js'],bundle:true,platform:'browser',
-  target:'chrome111',format:'iife',globalName:'CCPi',minify:true,write:false,metafile:true,
+  target:'chrome111',supported:{'template-literal':false},format:'iife',globalName:'CCPi',minify:true,write:false,metafile:true,
   banner:{js:'/* Built by tools/pi/build.mjs. Licenses: pi.NOTICE.txt */'}
 });
 if (Object.values(metafile.outputs).some(output=>output.imports.length))
   throw Error('Unexpected external imports in Pi bundle');
 const notices=[
-  ['Pi AI, Pi Agent Core, Pi Schema 1.10.0','LICENSE.pi'],
+  ['Pi AI, Pi Durable, Pi Schema, Pi Telemetry, Chord 1.10.0','LICENSE.pi'],
   ['TypeBox','node_modules/@earendil-works/pi-schema/THIRD_PARTY_NOTICES/typebox-LICENSE'],
   ['OpenAI SDK 7.59.0','node_modules/openai/LICENSE'],
   ['partial-json 0.1.7','node_modules/partial-json/LICENSE']

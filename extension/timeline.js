@@ -82,19 +82,22 @@ var ccTimeline = globalThis.ccTimeline || (() => {
   // Recover only an observed, same-origin caption URL for the active video.
   const attempted=new Set();
   let nextCheck=0, checkedVideo;
+  const trackName=params=>['lang','kind','name','tlang','vssId'].map(k=>params.get(k)||'').join('|');
   function recover(videoId) {
     if (typeof performance==='undefined' || (checkedVideo===videoId && Date.now()<nextCheck)) return;
     checkedVideo=videoId;
     nextCheck=Date.now()+1500;
-    const entry=performance.getEntriesByType('resource').reverse().find(e=>{
+    const entry=performance.getEntriesByType('resource').reverse().filter(e=>{
       if (!e.name.startsWith(location.origin+'/api/timedtext?')) return false;
-      return new URL(e.name).searchParams.get('v')===videoId;
-    });
+      const params=new URL(e.name).searchParams;
+      return params.get('v')===videoId && ccSemantic.englishTrack(trackName(params));
+    }).sort((a,b)=>ccSemantic.trackRank(trackName(new URL(b.name).searchParams))-
+      ccSemantic.trackRank(trackName(new URL(a.name).searchParams)))[0];
     if (!entry || attempted.has(entry.name)) return;
     attempted.add(entry.name);
     if (attempted.size>12) attempted.delete(attempted.values().next().value);
     const params=new URL(entry.name).searchParams;
-    const track=['lang','kind','name','tlang','vssId'].map(k=>params.get(k)||'').join('|');
+    const track=trackName(params);
     if (track.length>300) return;
     return fetch(entry.name,{mode:'same-origin',redirect:'error',cache:'force-cache',signal:AbortSignal.timeout(5000)})
       .then(res=>res.ok?res.text():'')
@@ -124,45 +127,68 @@ var ccTimeline = globalThis.ccTimeline || (() => {
     for (let n=Math.min(a.length,b.length);n>=4;n--) if (a.startsWith(b.slice(-n))) return true;
     return false;
   }
-  // Only uninterrupted translations from the playhead buy time for a larger request.
-  function batchSize(seconds,ready) {
+  // Normalize provider latency to a five-cue batch. Smooth out one-off spikes.
+  // Cache reads have no sample, so they never make the model appear faster.
+  function observeLatency(previous,{modelMs,modelCues}={}) {
+    if (!(modelMs>0 && modelCues>0)) return previous;
+    const sample=Math.min(25000,modelMs*Math.sqrt(5/modelCues));
+    return previous?previous*0.7+sample*0.3:sample;
+  }
+  function batchSize(seconds,ready,latency,fullSpeed) {
+    if (seconds<5 || !ready) return 1;
+    if (fullSpeed) {
+      const buffer=seconds/Math.max(1,(latency||0)/3000);
+      if (buffer>=240) return 200;
+      if (buffer>=120) return 100;
+      if (buffer>=60) return 50;
+      if (buffer>=30) return 20;
+      if (buffer>=15) return 10;
+      return buffer>=5?5:1;
+    }
+    if (ready<2) return 1;
+    if (latency) seconds/=Math.max(0.65,Math.min(3,latency/3000));
     if (seconds>=40 && ready>=16) return 20;
     if (seconds>=20 && ready>=8) return 10;
     if (seconds>=10 && ready>=4) return 5;
     if (seconds>=5 && ready>=2) return 3;
     return 1;
   }
-  function plan(rows,index,done,{ms=rows[index]?.start??0,rate=1,count=20,fullSpeed=false,refill=true,skipped}={}) {
+  function plan(rows,index,done,{ms=rows[index]?.start??0,rate=1,count=20,fullSpeed=false,refill=true,skipped,latency,pending,cap=200}={}) {
     if (done.size+(skipped?.size||0)===rows.length) return [];
     const size=Number.isInteger(count)?Math.max(1,Math.min(50,count)):20;
-    let end=fullSpeed?rows.length:Math.min(rows.length,index+size);
+    const end=fullSpeed?rows.length:Math.min(rows.length,index+size);
     let first=index;
     while (first<end && done.has(first)) first++;
     const ready=first-index;
     const speed=Number.isFinite(rate) && rate>0?rate:1;
     const seconds=ready?Math.max(0,rows[first-1].end-ms)/1000/speed:0;
-    let limit=batchSize(seconds,ready);
+    let limit=batchSize(seconds,ready,latency,fullSpeed);
+    // Pending requests do not add buffer time. A seek may still need a new urgent cue.
+    const urgent=first===index && first<end && !skipped?.has(first) && !pending?.has(first);
+    if (pending?.size && !urgent) return [];
     // A failed cue is a buffer gap, never a cached translation.
-    while (first<end && (skipped?.has(first) || done.has(first))) first++;
-    if (first===end) {
+    while (first<end && (skipped?.has(first) || done.has(first) || pending?.has(first))) first++;
+    const backfill=first===end;
+    if (backfill) {
       if (!fullSpeed) return [];
       // The rest of the video is covered. Backfill without delaying any future cue.
-      first=0;
-      end=index;
-      limit=20;
-    } else if (!fullSpeed && !refill && ready>Math.floor(size/2) && seconds>=5) {
+      // Work outward from the playhead, keeping each request chronological.
+      first=index-1;
+      limit=200;
+    } else if (!fullSpeed && !refill && ready>Math.floor(size/2) && seconds>=Math.max(5,(latency||0)/500)) {
       return [];
     }
+    limit=Math.min(limit,cap);
     const batch=[];
     let chars=0;
-    for (let i=first;i<end && batch.length<limit;i++) {
-      if (done.has(i) || skipped?.has(i)) continue;
+    for (let i=first;(backfill?i>=0:i<end) && batch.length<limit;i+=backfill?-1:1) {
+      if (done.has(i) || skipped?.has(i) || pending?.has(i)) continue;
       // Bound unusually verbose captions even when the time buffer is long.
       chars+=rows[i].text.length;
-      if (batch.length && chars>6000) break;
+      if (batch.length && chars>(fullSpeed?18000:6000)) break;
       batch.push(i);
     }
-    return batch;
+    return backfill?batch.reverse():batch;
   }
-  return {resetRecovery(){attempted.clear();nextCheck=0;},available,recover,indexAt,matches,plan,parse};
+  return {resetRecovery(){attempted.clear();nextCheck=0;},available,recover,indexAt,matches,observeLatency,plan,parse};
 })();

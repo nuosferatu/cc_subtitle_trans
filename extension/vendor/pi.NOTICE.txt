@@ -1,4 +1,4 @@
-Pi AI, Pi Agent Core, Pi Schema 1.10.0
+Pi AI, Pi Durable, Pi Schema, Pi Telemetry, Chord 1.10.0
 MIT License
 
 Copyright (c) 2026 Earendil Inc.

@@ -41,7 +41,7 @@ function paintBatch() {
   const chosen=records.filter(s=>checked.has(s.videoId));
   const pending=chosen.some(s=>unfinished(s) && !running.has(variant(s)));
   const stop=!pending && chosen.some(s=>running.has(variant(s)));
-  download.title=stop?'停止下载':'全速下载';
+  download.title=stop?'停止加载':'全速加载';
   download.setAttribute('aria-label',download.title);
   download.dataset.action=stop?'stop':'start';
   download.disabled=batchBusy || !count || (!pending && !stop);
@@ -121,65 +121,81 @@ function createVideoRow(id) {
   row.append(box,card);
   return row;
 }
-const retrying=new Set(),lineErrors=new Map(),visibleRetries=new Map();
+const lineValues=new WeakMap();
+let lineNodes=new Map();
 function lineKey(id,row) {return JSON.stringify([id,row.start,row.text]);}
-function paintRetry(section,key) {
-  const button=section.querySelector('.retryLine');
-  const busy=retrying.has(key);
-  button.disabled=busy || !supportedDirection(data);
-  button.setAttribute('aria-busy',String(busy));
-  button.title=busy?'正在重新翻译':!supportedDirection(data)?'仅支持英文到简体中文':'重新翻译这一句';
-  section.querySelector('output').textContent=lineErrors.get(key)||'';
-}
-async function retryLine(id,row,key,section) {
-  if (batchBusy || retrying.has(key) || choice!==id || !data || variant(data)!==id) return;
-  retrying.add(key);
-  lineErrors.delete(key);
-  paintRetry(section,key);
-  try {
-    const result=await chrome.runtime.sendMessage({type:'retry-line',id,start:row.start,text:row.text});
-    if (!result?.ok) lineErrors.set(key,result?.error||'重新翻译失败，请重试');
-    else await refresh();
-  } catch { lineErrors.set(key,'无法连接翻译后台，请重新加载插件'); }
-  finally {
-    retrying.delete(key);
-    const visible=visibleRetries.get(key);
-    if (visible && data && variant(data)===id) paintRetry(visible,key);
+// Preserve the current reading position across background translation updates.
+function rememberPosition() {
+  const container=$('#lines');
+  const view=container.getBoundingClientRect();
+  const anchors=new Map();
+  function remember(section) {
+    if (section && !anchors.has(section)) anchors.set(section,section.getBoundingClientRect().top);
   }
+  // A translated cue can leave a search result or the “未翻译” filter.
+  // Keep the next visible survivor in place without measuring offscreen rows.
+  const first=document.elementFromPoint(view.left+view.width/2,view.top+1)?.closest('#lines section');
+  // A partially clipped row may grow above the text the reader is looking at.
+  const start=first && first.getBoundingClientRect().top<view.top-1?first.nextElementSibling:first;
+  for (let el=start;el && el.getBoundingClientRect().top<view.bottom;el=el.nextElementSibling)
+    remember(el);
+  remember(first);
+  return ()=>{
+    for (const [el,top] of anchors) {
+      if (!el.isConnected) continue;
+      const delta=el.getBoundingClientRect().top-top;
+      if (Math.abs(delta)>=0.5) container.scrollTop+=delta;
+      break;
+    }
+  };
+}
+function createLine(row) {
+  const section=node('section'),line=node('div'),time=node('a',stamp(row.start));
+  time.href=watchURL(data.videoId)+'&t='+Math.floor(row.start/1000)+'s';
+  time.target='_blank';
+  time.rel='noopener noreferrer';
+  time.title='从此处播放';
+  line.append(node('strong'),node('span',row.text));
+  section.append(time,line);
+  return section;
 }
 function renderLines(reset=true) {
-  visibleRetries.clear();
-  const container=$('#lines');
-  const scroll=reset?0:container.scrollTop;
-  const q=searchText('#query');
-  const fragment=document.createDocumentFragment();
+  const container=$('#lines'),q=searchText('#query');
+  const next=new Map(),id=data && variant(data);
   for (const row of data?.rows||[]) {
     if (filter!=='all' && (filter==='done')!==!!row.translation) continue;
     if (q && !row.text.toLowerCase().includes(q) && !row.translation?.toLowerCase().includes(q)) continue;
-    const section=node('section'),line=node('div'),time=node('a',stamp(row.start));
-    time.href=watchURL(data.videoId)+'&t='+Math.floor(row.start/1000)+'s';
-    time.target='_blank';
-    time.rel='noopener noreferrer';
-    time.title='从此处播放';
-    const translation=node('strong',row.translation||'待翻译');
-    if (!row.translation) translation.className='missing';
-    const id=variant(data),key=lineKey(id,row);
-    const retry=$('#retryLine').content.firstElementChild.cloneNode(true);
-    retry.setAttribute('aria-label','重新翻译 '+stamp(row.start)+' 的字幕');
-    retry.onclick=()=>retryLine(id,row,key,section);
-    line.append(translation,node('span',row.text),node('output'));
-    section.append(time,line,retry);
-    visibleRetries.set(key,section);
-    paintRetry(section,key);
-    fragment.append(section);
+    const key=lineKey(id,row);
+    const section=lineNodes.get(key)||createLine(row);
+    const value=row.translation||'';
+    if (lineValues.get(section)!==value) {
+      const translation=section.querySelector('strong');
+      translation.textContent=value||'待翻译';
+      translation.classList.toggle('missing',!value);
+      lineValues.set(section,value);
+    }
+    next.set(key,section);
   }
-  if (!fragment.childNodes.length) {
-    const empty=node('div','没有匹配的字幕');
-    empty.className='empty';
-    fragment.append(empty);
+  for (const [key,el] of lineNodes) if (!next.has(key)) el.remove();
+  if (!next.size) {
+    if (!container.firstChild) {
+      const empty=node('div','没有匹配的字幕');
+      empty.className='empty';
+      container.append(empty);
+    }
+  } else {
+    if (!lineNodes.size) container.querySelector('.empty')?.remove();
+    let cursor=container.firstChild;
+    const tail=document.createDocumentFragment();
+    for (const el of next.values()) {
+      if (!cursor) tail.append(el);
+      else if (el===cursor) cursor=cursor.nextSibling;
+      else container.insertBefore(el,cursor);
+    }
+    if (tail.firstChild) container.append(tail);
   }
-  container.replaceChildren(fragment);
-  container.scrollTop=scroll;
+  lineNodes=next;
+  if (reset) container.scrollTop=0;
 }
 function directionLabel(s) {
   return languageLabel(selectedSource(s.sourceLanguage))+' → '+languageLabel(s.language);
@@ -210,7 +226,7 @@ async function render() {
   if (!current) {
     data=null;
     $('article').hidden=true;
-    visibleRetries.clear();
+    lineNodes.clear();
     $('#lines').replaceChildren();
     $('#empty').textContent=q?'没有匹配的视频':'暂无翻译记录';
     $('#empty').hidden=false;
@@ -225,13 +241,22 @@ async function render() {
   try { next=await readSession(sessionKey(current)); }
   catch { if (ticket===version) {last='';$('#notice').textContent='读取失败，请重试';} return; }
   if (ticket!==version || !next) return;
+  const restore=changed?null:rememberPosition();
   data=next;
-  renderUsage(next.usage);
+  if (supportedDirection(next) && mixedTimeline(next)) {
+    void chrome.runtime.sendMessage({type:'repair-timeline',videoId:next.videoId}).then(result=>{
+      if (data!==next) return;
+      if (result?.ok) void refresh();
+      else $('#manualNotice').textContent='检测到重叠字幕，请打开视频并开启英文 CC 后刷新记录';
+    }).catch(()=>{});
+  }
+  renderUsage(next);
   paintManual();
   $('article').hidden=false;
   $('#empty').hidden=true;
-  $('#meta h2').textContent=data.title||selected;
-  $('#watch').href=watchURL(selected);
+  const title=$('#watch');
+  title.textContent=title.title=data.title||selected;
+  title.href=watchURL(selected);
   $('#variant').replaceChildren(...variants.map(s=>new Option(directionLabel(s),variant(s))));
   $('#variant').disabled=variants.length===1;
   $('#variant').value=choice;
@@ -239,6 +264,7 @@ async function render() {
   $('#variant').dataset.options=options;
   if (changed) $('#query').value='';
   renderLines(changed);
+  restore?.();
 }
 async function refresh() {
   try {
@@ -259,10 +285,13 @@ for (const button of $('#filter').children) button.onclick=()=>{
   for (const el of $('#filter').children) el.setAttribute('aria-pressed',String(el===button));
   renderLines();
 };
+let usageWorkerReady=true;
 const reloadHint='翻译后台未就绪，请在 Chrome 扩展管理页重新加载「CC 字幕翻译」';
 async function checkTranslationWorker() {
   try {
     const status=await chrome.runtime.sendMessage({type:'history-status'});
+    usageWorkerReady=status?.usageVersion===1;
+    if (data) renderUsage(data);
     if (status?.clearTranslations) return true;
   } catch { /* A stale service worker may not handle history messages. */ }
   $('#batchNotice').textContent=reloadHint;
@@ -324,16 +353,11 @@ function paintTask(button,list,tasks,sidebar=false) {
   const known=valid.every(s=>s.complete);
   const pct=known && total?100*count/total:0;
   const error=valid.filter(unfinished).map(s=>tasks.get(variant(s))?.error).find(Boolean);
-  const label=blocked?'仅支持英文到简体中文':stop?'停止下载':done?'已全部翻译':'全速下载';
+  const label=blocked?'仅支持英文到简体中文':stop?'停止加载':done?'已全部翻译':'全速加载';
   const scope=sidebar?'英文 → 简体中文':list.length?directionLabel(list[0]):'';
-  button.dataset.state=state;
-  button.dataset.progress=String(pct>0);
-  button.dataset.unknown=String(!known);
   button.disabled=blocked || done || batchBusy || valid.some(s=>changing.has(variant(s))) ||
     (!sidebar && (!data || variant(data)!==choice));
-  button.title=label+' · '+scope+(!known?' · 字幕总数未知':'');
-  button.setAttribute('aria-label',button.title+(sidebar?' · '+(list[0].title||list[0].videoId):''));
-  button.querySelector('.arc').style.strokeDashoffset=String(100-pct);
+  renderTaskButton(button,{state,pct,known,label,scope,videoTitle:sidebar && (list[0].title||list[0].videoId)});
   if (!sidebar) {
     $('#manualNotice').textContent=blocked?'旧版记录，仅供查看':error||'';
     return;
@@ -415,12 +439,12 @@ function paintManual() {
   paintJobLabels();
 }
 async function loadJobs() {
-  const result=await chrome.storage.session.get({manualJobs:[]});
+  const result=await chrome.storage.local.get({manualJobs:[]});
   jobs=result.manualJobs;
   paintManual();
 }
 chrome.storage.onChanged.addListener((changes,area)=>{
-  if (area!=='session' || !changes.manualJobs) return;
+  if (area!=='local' || !changes.manualJobs) return;
   jobs=changes.manualJobs.newValue||[];
   paintManual();
   void refresh();
@@ -454,18 +478,28 @@ refresh();
 setInterval(()=>{if (!document.hidden) refresh();},2000);
 document.addEventListener('visibilitychange',()=>{if (!document.hidden) refresh();});
 
-function renderUsage(usage) {
-  const {requests=0,reported=0,input=0,output=0,hits=0,ms=0}=usage||{};
+function renderUsage({usage,rows}) {
+  const {requests=0,reported=0,input=0,output=0,hits=0,ms=0,measured=0,requested=0,limited=0}=usage||{};
   const total=n=>n.toLocaleString('zh-CN');
-  $('#usage summary').textContent='用量 · '+(reported?total(input+output)+' Tokens':'暂无 Token 数据');
+  const historyGap=usage?.incompleteHistory || (!requests && rows.some(row=>row.translation));
+  const summary=reported?total(input+output)+' Tokens':
+    requests?'已请求 '+total(requests)+' 次，未收到 Token 用量':
+    historyGap?'历史记录缺少用量数据':'尚未发起翻译请求';
+  $('#usage summary').textContent='用量 · '+summary;
   const fields=[];
+  if (!usageWorkerReady) fields.push('统计后台版本不匹配，请在扩展管理页重新加载插件');
+  if (historyGap) fields.push('部分历史译文没有请求记录，无法补算用量');
+  if (!requests && !historyGap) fields.push('发起翻译后会自动统计，读取已有译文不计费');
+  if (requests && !reported) fields.push('未收到用量的请求不计入 Token 和费用估算');
   if (reported) {
     // DeepSeek Flash, CNY per million tokens, off-peak to peak.
     const cost=(hits*0.02+(input-hits)+output*4)/1e6;
-    fields.push('输入 '+total(input),'输出 '+total(output),'缓存命中率 '+(input?(hits/input*100).toFixed(1)+'%':'—'),
+    fields.push('输入 '+total(input),'输出 '+total(output),'未命中输入 '+total(input-hits),'缓存命中率 '+(input?(hits/input*100).toFixed(1)+'%':'—'),
       '估算费用 ¥'+cost.toFixed(6)+'–'+(cost*2).toFixed(6));
   }
   if (requests) fields.push('请求 '+requests+' 次','平均耗时 '+(ms/requests/1000).toFixed(2)+' 秒');
-  if (reported<requests) fields.push((requests-reported)+' 次未返回用量');
-  $('#usageDetails').textContent=fields.join('　')||'从新版首次请求开始统计';
+  if (measured) fields.push('平均每次 '+(requested/measured).toFixed(1)+' 条');
+  if (limited) fields.push('上下文超出预算，已缩减 '+limited+' 次');
+  if (reported && reported<requests) fields.push('仅统计 '+reported+' / '+requests+' 次请求的用量');
+  $('#usageDetails').textContent=fields.join('　');
 }
