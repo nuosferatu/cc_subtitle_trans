@@ -56,26 +56,28 @@ ${source('capture.js')}
 ${source('cache.js')}
 const requests=[];
 let modelTest='',wire=[];
-const wireTranslate=(function(fetch){
+const wireTranslate=(function(CCPi){
 ${source('skills.js')}
 ${source('model.js')}
 return translateRows;
-})(async(url,options)=>{
-  const body=JSON.parse(options.body);
-  const prompt=JSON.parse(body.messages[1].content);
+})({translate:async body=>{
+  const reference=JSON.parse(body.messages[1].content).reference;
+  const prompt=JSON.parse(body.messages[2].content);
+  check(reference.length===4 && reference.every(r=>typeof r==='string'),'default global source only');
   wire.push(prompt);
   const ids=prompt.groups.flatMap(g=>g.cues.map(c=>c.id));
   const content=modelTest==='broken' || wire.length===1 ? '{"0":"truncated' :
     JSON.stringify({translations:ids.map(id=>({id,text:'恢复'+id}))});
-  return {ok:true,json:async()=>({choices:[{finish_reason:'stop',message:{content}}]})};
-});
+  return {usage:{prompt_tokens:120,completion_tokens:30,prompt_cache_hit_tokens:90},reason:'stop',content};
+}});
 let hold,manualHold,manualSignal,partialOnce;
 let contextOptions={},receivedContext;
-async function translateRows(key,language,rows,indices,count,source,signal,includeTranslations,mode,engine) {
- receivedContext=[count,includeTranslations,mode,engine];
+async function translateRows(key,language,rows,indices,count,source,signal,metadata) {
+ receivedContext=[count,metadata];
  check(key==='fake','key');
+ check(source==='English' && language==='简体中文','only English to Simplified Chinese');
  requests.push(indices.length);
- if (modelTest) return wireTranslate(key,language,rows,indices,count,source,signal,includeTranslations,mode,engine);
+ if (modelTest) return wireTranslate(key,language,rows,indices,count,source,signal,metadata);
  if(partialOnce) {
    partialOnce=false;
    throw Object.assign(Error('译文缺失'),{format:true,partial:new Map([[indices[0],'保留译文']])});
@@ -260,24 +262,23 @@ const fromLive=await api.runtime.sendMessage({type:'translate',videoId:input.vid
 check(fromLive.translation==='译Caption 0.' && requests.length===6,'timed to live reuse');
 const hydrated=await api.runtime.sendMessage({...input,hydrate:true,rows:[row]});
 check(hydrated.cached.length===1 && hydrated.cached[0][0]===0 && requests.length===6,'hydrate without request');
-language='English';
-check((await api.runtime.sendMessage(input)).stop && requests.length===6,'same language blocked');
 language='한국어';
-contextOptions={contextEnabled:false,contextCount:17,translationMode:"skills",translationEngine:"pi"};
-await api.runtime.sendMessage({...input,rows:[row]});
-check(requests.length===7,'language isolation');
-check(receivedContext[0]===0 && receivedContext[2]==='skills' && receivedContext[3]==='pi','playback strategy');
+sourceLanguage='日本語';
+check((await api.runtime.sendMessage(input)).translations[0]==='译Caption 0.' && requests.length===6,'ignore old language settings');
+for (const track of ['ja||||','native:ko:Korean','en|||zh-Hans|']) {
+  check((await api.runtime.sendMessage({...input,track})).stop,'reject non-English track');
+}
+contextOptions={contextEnabled:false,contextCount:17,translationMode:"minimal",translationEngine:"native"};
+await api.runtime.sendMessage({type:'translate',videoId:input.videoId,title:'Sample',text:'Fresh',start:90000});
+check(requests.length===7,'new request');
+check(receivedContext[0]===0 && receivedContext.length===2,'playback context');
 contextOptions={contextEnabled:true,contextCount:17,includeTranslations:false};
 const live={type:'translate',videoId:input.videoId,title:'Sample',text:'live',start:100};
 check((await api.runtime.sendMessage(live)).translation==='译live','live');
-check(receivedContext[0]===17 && receivedContext[1]===false,'source only');
+check(receivedContext[0]===50 && typeof receivedContext[1].onUsage==='function','source only');
 const same=await api.runtime.sendMessage({...input,rows:[{start:0,end:1800,text:'live'}],items:[{start:0,end:1800,text:'live'}]});
 check(same.translations[0]==='译live' && requests.length===8,'live to timed reuse');
-check((await summaries()).length===3,'variant count');
-sourceLanguage='日本語';
-await api.runtime.sendMessage({...input,rows:[row]});
-check((await summaries()).length===4,'source language isolation');
-check((await readSession(sessionKey({...input,language,sourceLanguage}))).rows[0].translation,'source key');
+check((await summaries()).length===2,'legacy preferences do not create directions');
 const twenty=Array.from({length:20},(_,i)=>({start:10000+i*2000,end:11900+i*2000,text:'Batch '+i}));
 const batch20=await api.runtime.sendMessage({...input,rows:twenty,items:twenty});
 check(batch20.translations.length===20 && requests.at(-1)===20,'20 cues in one request');
@@ -323,7 +324,7 @@ const resumeFrom=requests.length;
 contextOptions={enabled:false,translationMode:"minimal"};
 await historyMessage('manual-start');
 await until(()=>!sessionStore.manualJobs.length,'finish manual while playback disabled');
-check(receivedContext[2]==='minimal' && receivedContext[3]==='native','manual strategy');
+check(receivedContext[0]==='global','manual default context');
 check(requests.slice(resumeFrom).join(',')==='40,12','resume missing rows only');
 check((await readSession(bulkKey)).rows.every(r=>r.translation),'all manual rows saved');
 const partial={...bulk,videoId:'testVIDEO05',complete:false,track:'live',rows:[{start:50,text:'Line 0',translation:'保留'}]};
@@ -371,8 +372,11 @@ const repaired=await api.runtime.sendMessage(partialMsg);
 check(repaired.translations.every(Boolean) && requests.at(-1)===2,'playback resume only missing');
 const groupA={...bulk,title:'Group A',videoId:'testVIDEO09',rows:bulk.rows.slice(0,4)};
 const groupB={...groupA,title:'Group B',videoId:'testVIDEO10'};
-const groupC={...groupA,language:'日本語'};
+const groupC={...groupA,language:'日本語',rows:groupA.rows.map((r,i)=>({...r,translation:i?'':'旧记录'}))};
 for (const s of [groupA,groupB,groupC]) await saveSession(s);
+check((await historyMessage('manual-start',sessionKey(groupC))).error,'legacy manual blocked');
+const legacyRetry=await new Promise(resolve=>handle({type:'retry-line',id:JSON.stringify(sessionKey(groupC)),start:0,text:groupC.rows[0].text},{url:'history.html'},resolve));
+check(legacyRetry.error && !sessionStore.manualJobs.length,'legacy retry blocked');
 document.body.innerHTML=${JSON.stringify(source('history.html').split('<header>')[1].split('<script')[0]).replaceAll('</script','<\\/script')};
 const listStyle=document.createElement('style');
 listStyle.textContent=${JSON.stringify(source('ui.css')+source('history.css'))};
@@ -418,19 +422,13 @@ await until(()=>typeof manualHold==='function','single direction');
 check(sessionStore.manualJobs.length===1 && sessionStore.manualJobs[0].id===choice,'detail current only');
 jobs[0].done=2;
 paintManual();
-check($('#manual .arc').style.strokeDashoffset==='50' && side(a).querySelector('.arc').style.strokeDashoffset==='75','direction vs aggregate');
-check(side(a).dataset.state==='idle' && getComputedStyle(side(a).querySelector('.arc')).display!=='none','remaining directions available');
-await side(a).onclick();
-check(sessionStore.manualJobs.length===2 && side(a).dataset.state==='running','sidebar queues remaining direction');
+check($('#manual .arc').style.strokeDashoffset==='50' && side(a).querySelector('.arc').style.strokeDashoffset==='50','only supported direction counted');
+check(side(a).dataset.state==='running','sidebar excludes legacy records');
 confirm=()=>true;
 await $('#eraseDirection').onclick();
-check(sessionStore.manualJobs.length===1 && sessionStore.manualJobs[0].id!==choice,'erase stops only current direction');
+check(!sessionStore.manualJobs.length,'erase stops translation');
 await side(a).onclick();
-await side(a).onclick();
-check(!sessionStore.manualJobs.length,'stop all from sidebar');
-confirm=()=>true;
-await side(a).onclick();
-check(sessionStore.manualJobs.length===2 && side(a).dataset.state==='running','sidebar starts all directions');
+check(sessionStore.manualJobs.length===1 && side(a).dataset.state==='running','sidebar starts only supported direction');
 await side(a).onclick();
 manualHold=false;
 const coverOf=id=>side(id).parentNode.querySelector('.thumb');
@@ -487,13 +485,13 @@ confirm=()=>true;
 manualHold=true;
 await $('#downloadSelected').onclick();
 await until(()=>typeof manualHold==='function','batch active');
-check(sessionStore.manualJobs.length===3 && $('#downloadSelected').dataset.action==='stop' && toolCount()===6,'all directions');
-check(side(a).dataset.state==='running','all directions active');
+check(sessionStore.manualJobs.length===2 && $('#downloadSelected').dataset.action==='stop' && toolCount()===6,'only supported directions');
+check(side(a).dataset.state==='running','both videos active');
 await side(a).onclick();
-check(sessionStore.manualJobs.length===1 && side(a).dataset.state==='idle' && side(b).dataset.state==='running','stop all directions for one video');
+check(sessionStore.manualJobs.length===1 && side(a).dataset.state==='idle' && side(b).dataset.state==='running','stop one video');
 check($('#downloadSelected').dataset.action==='start','mixed selection resumes missing jobs');
 await $('#downloadSelected').onclick();
-check(sessionStore.manualJobs.length===3 && $('#downloadSelected').dataset.action==='stop','resume one stopped direction');
+check(sessionStore.manualJobs.length===2 && $('#downloadSelected').dataset.action==='stop','resume one stopped direction');
 await $('#downloadSelected').onclick();
 manualHold=false;
 check(!sessionStore.manualJobs.length,'stop selected');
@@ -503,7 +501,7 @@ await loadJobs();
 await refresh();
 check(checked.size===2 && $('#downloadSelected').disabled,'completed selection');
 check(side(a).disabled && side(b).dataset.state==='done','completed sidebar');
-for(const s of [groupA,groupB,groupC]) check((await readSession(sessionKey(s))).rows.every(r=>r.translation),'group translated');
+for(const s of [groupA,groupB]) check((await readSession(sessionKey(s))).rows.every(r=>r.translation),'group translated');
 openRow(a);
 await until(()=>data?.videoId===a,'erase detail loaded');
 const firstKey=sessionKey(data);
@@ -522,8 +520,8 @@ confirm=()=>true;
 await $('#eraseDirection').onclick();
 const cleared=await readSession(firstKey);
 check(cleared.complete && JSON.stringify(cleared.rows)===originalRows && side(a),'keep source and timing');
-check((await readSession(secondKey)).rows.every(r=>r.translation),'other direction untouched');
-check($('#eraseDirection').disabled && !$('#manual').disabled && side(a).querySelector('.arc').style.strokeDashoffset==='50','summary reset');
+check(JSON.stringify((await readSession(secondKey)).rows)===JSON.stringify(groupC.rows),'legacy record untouched');
+check($('#eraseDirection').disabled && !$('#manual').disabled && side(a).querySelector('.arc').style.strokeDashoffset==='100','summary reset');
 manualHold=true;
 await $('#manual').onclick();
 await until(()=>typeof manualHold==='function','retranslate retained sources');
@@ -541,8 +539,15 @@ modelTest='broken';
 await $('#manual').onclick();
 await until(()=>sessionStore.manualJobs[0]?.error,'bounded invalid JSON retries');
 check(wire.map(p=>p.groups.length).join(',')==='4,4','only one retry');
-check(wire[1].reference.length===0 && wire.every(p=>p.reference.every(r=>!('translation' in r))),'no cleared translations in actual request');
+check(wire.every(p=>!p.reference),'reference separate from tasks');
 check((await readSession(firstKey)).rows.every(r=>!r.translation),'never store invalid JSON');
+const usageTest=(await readSession(firstKey)).usage;
+check(usageTest.requests===2 && usageTest.input===240 && usageTest.output===60 && usageTest.hits===180,'usage across retries');
+await refresh();
+check($('#usage summary').textContent.includes('300 Tokens'),'usage display');
+check($('#usageDetails').textContent.includes('75.0%'),'cache hit rate');
+const otherDirection=JSON.stringify(firstKey)===JSON.stringify(sessionKey(groupA))?groupC:groupA;
+check(!(await readSession(sessionKey(otherDirection))).usage,'direction isolation');
 await loadJobs();
 modelTest='recover';
 wire=[];
@@ -576,10 +581,10 @@ await oneButton().onclick();
 check((await readSession(retryKey)).rows[1].translation==='原有译文' && oneButton().parentNode.querySelector('output').textContent,'failure retains old value');
 modelTest='';
 hold=true;
-contextOptions={translationMode:"skills",translationEngine:"pi"};
+contextOptions={translationMode:"minimal",translationEngine:"native"};
 const pendingRetry=oneButton().onclick();
 await until(()=>typeof hold==='function','retry request');
-check(receivedContext[2]==='skills' && receivedContext[3]==='pi','single-line strategy');
+check(receivedContext[0]==='global','single-line default context');
 check(oneButton().disabled,'disable duplicate retry');
 check(!oneButton().closest('section').matches(':hover') && getComputedStyle(oneButton()).opacity==='1','busy retry stays visible without hover');
 if (matchMedia('(prefers-reduced-motion:no-preference)').matches)
@@ -615,14 +620,35 @@ panel.open();
 panel.write('<!doctype html><style>'+${JSON.stringify(source('ui.css')+source('popup.css'))}+'</style>'+${JSON.stringify(source('popup.html').split('<header>')[1].split('<script')[0].replace(/^/,'<header>'))});
 panel.close();
 panel.querySelector('form').inert=false;
-panel.getElementById('stylePanel').hidden=true;
-panel.getElementById('preferences').hidden=false;
+check(!panel.querySelector('.languages select') && panel.querySelector('.languages').textContent.includes('简体中文'),'fixed language pair');
+const tabs=[...panel.querySelectorAll('.tabs button')];
+const scene=panel.querySelector('.scene');
+const positions=()=>[scene,...tabs].map(t=>[t.offsetLeft,t.offsetTop,t.offsetWidth,t.offsetHeight].join(',')).join('|');
+const initialTabs=positions();
+check(tabs.length===3 && scene.getBoundingClientRect().bottom<=tabs[0].getBoundingClientRect().top,'tabs below preview');
+for (const theme of ['light','dark']) {
+  panel.documentElement.dataset.theme=theme;
+  for (const active of tabs) {
+    for (const t of tabs) {
+      t.setAttribute('aria-pressed',String(t===active));
+      panel.getElementById(t.getAttribute('aria-controls')).hidden=t!==active;
+    }
+    const other=tabs.find(t=>t!==active);
+    const css=t=>panel.defaultView.getComputedStyle(t);
+    check(positions()===initialTabs,'tab position changed '+active.id);
+    check(css(active).backgroundColor!==css(other).backgroundColor && css(active).color!==css(other).color,'active tab contrast '+theme);
+    check(scene.offsetHeight>=168 && css(scene).visibility==='visible','preview visibility '+active.id);
+  }
+}
 panel.getElementById('preferences').inert=false;
-panel.getElementById('moreTab').setAttribute('aria-pressed','true');
-panel.getElementById('enginePi').click();
-check(panel.getElementById('enginePi').checked && !panel.getElementById('engineNative').checked,'Pi radio group');
-panel.getElementById('modeSkills').click();
-check(panel.querySelectorAll('.strategies input:checked').length===1 && panel.getElementById('modeSkills').checked,'strategy radio group');
+check(!panel.querySelector('[name=translationEngine],[name=translationMode]'),'removed old choices');
+for (const name of ['contextMode','preloadMode']) {
+  const labels=[...panel.getElementsByName(name)].map(input=>input.parentNode.textContent.trim());
+  check(labels.join(',')==='关闭,局部,全部','three presets '+name);
+}
+panel.getElementById('contextGlobal').click();
+panel.getElementById('preloadFull').click();
+check(panel.querySelectorAll('.preset input:checked').length===2,'independent context and preload');
 check(panel.body.scrollWidth<=476 && panel.body.scrollHeight<=600,'AI popup overflow '+panel.body.scrollWidth+'x'+panel.body.scrollHeight);
 report('BROWSER_TEST_PASS');
 })(api,fn=>{run=fn});
@@ -639,7 +665,7 @@ try {
  if(status!=='BROWSER_TEST_PASS')throw Error(status);
  const piStatus=await Promise.race([piResult,once(browser,'exit').then(()=> 'Pi worker timed out')]);
  if(piStatus!=='ok')throw Error(piStatus);
- console.log('Pi worker, prompt parity, streaming, retry limit, cancellation and API errors PASS');
+ console.log('Pi worker, both subtitle skills, streaming, retry limit, cancellation and API errors PASS');
  console.log('Chrome capture, cache, playback/manual sharing, stop, resume, recovery and history multi-select PASS');
 } finally {
  browser.kill();

@@ -20,8 +20,16 @@ function hide() {
   overlay.remove();
 }
 const cache = new Map(), cacheTimes = new Map();
-let playback=null, preload=true, preloadCount=20, fullSpeed=false;
-let pausedId,pausedDirectionOnly=false;
+let playback=null, preload=true, fullSpeed=false, singleCue=false;
+let selection={};
+function applySelection() {
+  const {contextMode,preloadMode}=ccSemantic.preferences(selection);
+  singleCue=contextMode==='none';
+  preload=preloadMode!=='off';
+  fullSpeed=preloadMode==='full';
+  if (playback) playback.refill=true;
+}
+let pausedId;
 let metricsPort, lastWidth, lastRatio;
 chrome.runtime.onConnect.addListener(port=>{
   if (port.name!=='cc-metrics' || port.sender?.url!==chrome.runtime.getURL('popup.html')) return;
@@ -117,11 +125,10 @@ async function configure() {
   enabled = false;
   stopped = false;
   retryAt = 0;
-  const {enabled:active,preload:pre,preloadCount:count,fullSpeed:full,...settings} = await chrome.storage.local.get({enabled:false,preload:true,preloadCount:20,fullSpeed:false,...styleDefaults});
+  const {enabled:active,...settings}=await chrome.storage.local.get({enabled:false,...ccSemantic.defaults,...styleDefaults});
   if (version!==configVersion || !chrome.runtime.id) return;
-  preload=pre && count>0;
-  preloadCount=count;
-  fullSpeed=full;
+  selection={...settings};
+  applySelection();
   for (const key of Object.keys(styleDefaults)) appearance[key] = settings[key];
   applyAppearance();
   enabled = active;
@@ -129,7 +136,6 @@ async function configure() {
 }
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
-  if (pausedDirectionOnly && (changes.sourceLanguage || changes.language)) pausedId=null;
   if (changes.enabled || changes.keyVersion) {
     pausedId=null;
     if (changes.enabled?.newValue) ccTimeline.resetRecovery();
@@ -137,15 +143,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
     return;
   }
   const changedKeys=Object.keys(changes);
-  if (changedKeys.length && changedKeys.every(key=>['uiTheme','translationEngine','translationMode','contextCount','contextEnabled','includeTranslations'].includes(key))) return;
+  for (const key of Object.keys(ccSemantic.defaults)) if (changes[key])
+    selection[key]=changes[key].newValue??ccSemantic.defaults[key];
+  if (changedKeys.some(k=>Object.hasOwn(ccSemantic.defaults,k))) applySelection();
+  if (changedKeys.length && changedKeys.every(key=>Object.hasOwn(ccSemantic.defaults,key) ||
+      key==='uiTheme')) return;
   const keys = Object.keys(styleDefaults).filter(key=>changes[key]);
-  if ((keys.length || changes.preloadCount || changes.preload || changes.fullSpeed) && !changes.sourceLanguage && !changes.language) {
-    if (changes.preloadCount || changes.preload || changes.fullSpeed) {
-      if (changes.fullSpeed) fullSpeed=changes.fullSpeed.newValue ?? false;
-      if (changes.preloadCount) preloadCount=changes.preloadCount.newValue ?? 20;
-      if (changes.preload) preload=changes.preload.newValue ?? true;
-      if (playback) playback.refill = true;
-    }
+  if (keys.length) {
     for (const key of keys) appearance[key] = changes[key].newValue ?? styleDefaults[key];
     applyAppearance();
     return;
@@ -157,11 +161,7 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     const media=document.getElementById('movie_player')?.querySelector('video');
     const currentId=new URLSearchParams(location.search).get('v') || location.pathname.split('/')[2];
     if (!media || currentId!==msg.videoId || media.duration===Infinity) return;
-    const find=()=>ccTimeline.available(msg.videoId,media).find(t=>{
-      const [lang,,,translated]=t.track.split('|');
-      const code=translated || (lang.startsWith('native:')?lang.split(':')[1]:lang);
-      return !code || code===msg.lang || code.startsWith(msg.lang+'-');
-    });
+    const find=()=>ccTimeline.available(msg.videoId,media).find(t=>ccSemantic.englishTrack(t.track));
     const track=find();
     if (track) {reply(track);return;}
     ccTimeline.resetRecovery();
@@ -187,7 +187,6 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     const id=currentVideoId();
     if (id && msg.videoIds?.includes(id)) {
       pausedId=id;
-      pausedDirectionOnly=!!msg.directionOnly;
       reset();
     }
   }
@@ -250,6 +249,7 @@ async function fill(state,indices) {
       items:indices.map(i=>track.rows[i])
     });
     if (playback!==state || !chrome.runtime.id) return;
+    if (result?.singleOnly) {singleCue=true;return;}
     if (result?.cached?.length) {
       for (const [i,translation] of result.cached) {
         state.done.set(i,translation);
@@ -307,11 +307,15 @@ async function restoreTrack(videoId,state) {
   }
 }
 function timedCue(videoId,text,cc) {
-  if (!Number.isFinite(video.currentTime) || video.duration===Infinity ||
-      player.classList.contains('ytp-live')) return false;
-
-  const ms=video.currentTime*1000;
   const tracks=ccTimeline.available(videoId,video);
+  const ms=video.currentTime*1000;
+  const active=tracks.find(t=>{
+    const cue=t.rows[ccTimeline.indexAt(t.rows,ms)];
+    return text && cue && cue.start<=ms && ccTimeline.matches(cue.text,text);
+  });
+  if ((active || tracks[0]) && !ccSemantic.englishTrack((active || tracks[0]).track))
+    return {text:''};
+  if (!Number.isFinite(ms) || video.duration===Infinity || player.classList.contains('ytp-live')) return false;
   if (!tracks.length && (cc==='true'||text)) {
     ccTimeline.recover(videoId);
     if (playback.savedTrack) tracks.push(playback.savedTrack);
@@ -320,6 +324,7 @@ function timedCue(videoId,text,cc) {
   }
   let candidate, boundary;
   for (const track of tracks) {
+    if (!ccSemantic.englishTrack(track.track)) continue;
     const index=ccTimeline.indexAt(track.rows,ms);
     const cue=track.rows[index];
     // The player can keep the previous line on screen briefly at cue boundaries.
@@ -374,12 +379,12 @@ function timedCue(videoId,text,cc) {
   if (!state.busy && Date.now()>=state.retry) {
     const indices=ccTimeline.plan(track.rows,index,state.done,{
       ms,rate:video.playbackRate,refill:state.refill,skipped:state.skipped,
-      count:preload?preloadCount:1,fullSpeed:preload && fullSpeed
+      count:preload?20:1,fullSpeed:preload && fullSpeed
     });
     if (!preload && !cue) indices.length=0;
     if (indices.length) {
       state.refill=true;
-      const batch=state.limit===1 ? indices.slice(0,1) : ccSemantic.align(track.rows,indices,
+      const batch=singleCue || state.limit===1 ? indices.slice(0,1) : ccSemantic.align(track.rows,indices,
         i=>state.done.has(i) || state.skipped.has(i),20);
       void fill(state,batch);
     } else {

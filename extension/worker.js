@@ -1,6 +1,6 @@
 importScripts('cache.js','semantic.js','skills.js','model.js');
-// Load static code synchronously at worker startup. Native stays usable if Pi cannot initialize.
-try { importScripts('vendor/pi.js'); } catch { /* Report only when Pi is selected. */ }
+// Keep history accessible if the SDK fails to load. Translation reports the error.
+try { importScripts('vendor/pi.js'); } catch {}
 const revisions=new Map();
 const removing=new Set();
 const validId=id=>typeof id==='string' && /^[\w-]{11}$/.test(id);
@@ -25,7 +25,7 @@ const flights=new Set();
 const playheads=new Map();
 const laneQueue=[];
 let playing=false,playEpoch=0;
-const translationOptions={translationEngine:'native',translationMode:'standard',contextCount:15,contextEnabled:true,includeTranslations:true};
+const translationOptions=ccSemantic.defaults;
 function matchRow(row,items) {
   return items.some(item=>cueId(item)===cueId(row) ||
     (!Number.isFinite(item.end) && screenMatch([row],item)) ||
@@ -42,19 +42,48 @@ function reserve(session,indices,job,stale) {
   flights.add(task);
   return task;
 }
+// Merge per-attempt counters into the latest direction under the same lock as translations.
+function usageRecorder(session) {
+  const delta={requests:0,ms:0,reported:0,input:0,output:0,hits:0};
+  const terms=[];
+  function onUsage(ms,usage) {
+    delta.requests++;
+    delta.ms+=Math.max(0,ms);
+    if (!Number.isFinite(usage?.prompt_tokens) || !Number.isFinite(usage.completion_tokens)) return;
+    delta.reported++;
+    delta.input+=usage.prompt_tokens;
+    delta.output+=usage.completion_tokens;
+    delta.hits+=usage.prompt_cache_hit_tokens??usage.prompt_tokens_details?.cached_tokens??0;
+  }
+  function merge(latest) {
+    if (!delta.requests) return;
+    latest.usage ||= {};
+    for (const [key,value] of Object.entries(delta)) latest.usage[key]=(latest.usage[key]||0)+value;
+    if (terms.length) {
+      const unique=new Map((latest.terms||[]).map(t=>[t.source,t]));
+      for (const term of terms) unique.set(term.source,term);
+      latest.terms=[...unique.values()].slice(-128);
+    }
+    delta.requests=0;
+  }
+  return {metadata:{terms:session.terms||[],onUsage,onTerms:items=>terms.push(...items)},merge,delta};
+}
 async function runBatch(task,settings) {
   const {session,indices,controller,job,stale}=task;
-  const {language,sourceLanguage,rows}=session;
+  const {rows}=session;
+  const {language,sourceLanguage}=fixedDirection;
+  const stats=usageRecorder(session);
   let timeout,timedOut=false;
   try {
     const key=await readKey();
     if (stale()) return {stop:true};
     if (!key) return {stop:true,error:'请在插件中填写 DeepSeek API Key'};
-    const count=settings.contextEnabled ? Math.max(0,Math.min(50,settings.contextCount)) : 0;
+    const {contextMode}=ccSemantic.preferences(settings);
+    const count=contextMode==='global'?'global':contextMode==='local'?50:0;
     timeout=setTimeout(()=>{timedOut=true;controller.abort();},job?28000:25000);
     let values,partialError;
     try {
-      values=await translateRows(key,language,rows,indices,count,sourceLanguage,controller.signal,settings.includeTranslations,settings.translationMode,settings.translationEngine);
+      values=await translateRows(key,language,rows,indices,count,sourceLanguage,controller.signal,stats.metadata);
     } catch (e) {
       if (controller.signal.aborted && !timedOut) return {stop:true};
       const failure={exhausted:true,timeout:timedOut,error:timedOut?'翻译请求超时':e.message,format:!!e.format,malformed:!!e.malformed,invalidInput:!!e.invalidInput,stop:!!e.unavailable || e.status===401 || e.status===402};
@@ -79,14 +108,25 @@ async function runBatch(task,settings) {
         else row.translation ||= value;
         rows[i].translation=row.translation;
       }
+      stats.merge(latest);
       await saveSession(latest);
       if (job) job.done=latest.rows.filter(r=>r.translation).length;
       return partialError || {ok:true};
     });
   } finally {
     clearTimeout(timeout);
-    flights.delete(task);
-    task.release();
+    try {
+      // A failed or cancelled attempt can still have a billable response.
+      if (stats.delta.requests && !clearingJob(session.videoId,task.id)) await locked(async()=>{
+        const latest=await readSession(sessionKey(session));
+        if (!latest || clearingJob(session.videoId,task.id)) return;
+        stats.merge(latest);
+        await saveSession(latest);
+      });
+    } finally {
+      flights.delete(task);
+      task.release();
+    }
   }
 }
 async function retranslateLine({id,start,text}) {
@@ -99,8 +139,7 @@ async function retranslateLine({id,start,text}) {
     const session=await readSession(key);
     if (!session || JSON.stringify(sessionKey(session))!==id || clearingJob(videoId,id))
       return {error:'记录已变化，请刷新'};
-    if (selectedSource(session.sourceLanguage)===canonicalLanguage(session.language))
-      return {error:'原文与译文语言相同'};
+    if (!supportedDirection(session)) return {error:'仅支持英文到简体中文'};
     const i=session.rows.findIndex(r=>r.start===start && r.text===text);
     if (i<0) return {error:'字幕已变化，请刷新'};
     if (owner(session,session.rows[i])) return {error:'这一句正在翻译，请稍后重试'};
@@ -113,27 +152,20 @@ async function retranslateLine({id,start,text}) {
   if (!result.ok) return result;
   // Update a matching player's in-memory copy without starting playback translation.
   try {
-    const prefs=await chrome.storage.local.get({language:'简体中文',sourceLanguage:'English'});
-    if (JSON.stringify(sessionKey({videoId,...prefs}))===id) {
-      const tabs=await chrome.tabs.query({url:'https://www.youtube.com/*'});
-      const message={type:'line-updated',videoId,start,text,translation:plan.task.session.rows[plan.i].translation};
-      await Promise.allSettled(tabs.filter(t=>t.id!=null).map(t=>chrome.tabs.sendMessage(t.id,message)));
-    }
+    const tabs=await chrome.tabs.query({url:'https://www.youtube.com/*'});
+    const message={type:'line-updated',videoId,start,text,translation:plan.task.session.rows[plan.i].translation};
+    await Promise.allSettled(tabs.filter(t=>t.id!=null).map(t=>chrome.tabs.sendMessage(t.id,message)));
   } catch { /* The new translation was already persisted. */ }
   return result;
 }
 async function preparePlayback(msg,stale) {
   const {videoId,title}=msg;
-  const settings=await chrome.storage.local.get({
-    enabled:false,language:'简体中文',sourceLanguage:'English',...translationOptions
-  });
-  const {enabled,language:target,sourceLanguage:source}=settings;
-  if (!enabled || stale()) return {stop:true};
-  const language=canonicalLanguage(target),sourceLanguage=selectedSource(source);
-  if (sourceLanguage===language) return {stop:true};
+  const settings=await chrome.storage.local.get({enabled:false,...translationOptions});
+  if (!settings.enabled || stale()) return {stop:true};
   const timed=msg.type==='batch';
   const track=timed?msg.track:'live';
-  const meta={videoId,track,language,sourceLanguage};
+  if (!ccSemantic.englishTrack(track)) return {stop:true};
+  const meta={videoId,track,...fixedDirection};
   let session=await readSession(sessionKey(meta)) || {...meta,rows:[],complete:false};
   let dirty=session.title!==title;
   session.title=title;
@@ -177,6 +209,7 @@ async function preparePlayback(msg,stale) {
     if (cached.length) return {cached};
   }
   const missing=[...new Set(indices.filter(i=>!rows[i].translation))];
+  if (missing.length>1 && ccSemantic.preferences(settings).contextMode==='none') return {singleOnly:true};
   if (missing.length) {
     const shared=missing.map(i=>owner(session,rows[i])).find(Boolean);
     if (shared) return {wait:shared.done,shared};
@@ -234,10 +267,10 @@ async function pumpPlayback() {
 }
 // Reuse a saved timeline when the current player has not delivered its CC file.
 async function cachedTrack(videoId) {
-  const settings=await chrome.storage.local.get({enabled:false,language:'简体中文',sourceLanguage:'English'});
+  const settings=await chrome.storage.local.get({enabled:false});
   if (!settings.enabled || removing.has(videoId)) return null;
-  const session=await readSession(sessionKey({videoId,...settings}));
-  if (!session?.complete) return null;
+  const session=await readSession(sessionKey({videoId,...fixedDirection}));
+  if (!session?.complete || !ccSemantic.englishTrack(session.track)) return null;
   const rows=session.rows.filter(validCue);
   if (!rows.length || rows.some((row,i)=>i && row.start<rows[i-1].end)) return null;
   return {videoId,track:session.track,rows};
@@ -257,8 +290,7 @@ async function removeVideos(ids,{translationsOnly=false,direction}={}) {
       if (!Array.isArray(key) || ids.size!==1 || !ids.has(key[0]) || !translationsOnly) return {ok:false};
       const record=await readSession(key);
       if (!record || JSON.stringify(sessionKey(record))!==direction) return {ok:false};
-      const settings=await chrome.storage.local.get({language:'简体中文',sourceLanguage:'English'});
-      pause=JSON.stringify(sessionKey({videoId:key[0],...settings}))===direction;
+      pause=supportedDirection(record);
     } else pause=true;
     if (pause) for (const id of ids) {
       revisions.set(id,Symbol());
@@ -289,10 +321,6 @@ async function removeVideos(ids,{translationsOnly=false,direction}={}) {
   }
 }
 chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
-  if (msg?.type==='engine-status' && sender.url===chrome.runtime.getURL('popup.html')) {
-    reply({pi:typeof CCPi!=='undefined' && typeof CCPi.translate==='function'});
-    return;
-  }
   const history=sender.url?.split('#')[0]===chrome.runtime.getURL('history.html');
   if (history && msg?.type==='retry-line') {
     retranslateLine(msg).then(reply,()=>reply({error:'字幕已变化或写入失败，请重试'}));

@@ -7,4 +7,4 @@ Read the speech across cue boundaries. Identify broken words, dangling modifiers
 
 Translate the whole thought in spoken register. Retain negation, uncertainty, quantities, actions and their order. Do not guess missing details or complete interrupted speech.
 
-Use reference translations to keep names and terminology stable. Preserve literal identifiers and commands. Interpret repeated words in their own context.
+Use source spellings and any supplied source terminology to resolve names consistently. Preserve literal identifiers and commands. Interpret repeated words in their own context.

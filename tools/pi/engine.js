@@ -13,7 +13,7 @@ export async function translate({messages,key,maxTokens,signal}) {
     fetch:async (url,init)=>{
       if (requested || String(url)!=='https://api.deepseek.com/chat/completions') throw Error('Unexpected Pi request');
       requested=true;
-      // Omit SDK telemetry headers and browser credentials, just as the Native path does.
+      // Omit SDK telemetry headers and browser credentials.
       const headers={'Content-Type':'application/json',Authorization:'Bearer '+key};
       const res=await fetch(url,{...init,headers,credentials:'omit',redirect:'error'});
       status=res.status;
@@ -22,5 +22,11 @@ export async function translate({messages,key,maxTokens,signal}) {
     onPayload:payload=>({...payload,response_format:{type:'json_object'},thinking:{type:'disabled'}})
   },()=>{},signal,stream);
   const reply=result.at(-1);
-  return {status,reason:reply?.stopReason,content:reply?.content?.filter(c=>c.type==='text').map(c=>c.text).join('')};
+  const tokens=reply?.usage;
+  const usage=tokens?.totalTokens ? {
+    prompt_tokens:tokens.input+tokens.cacheRead+tokens.cacheWrite,
+    prompt_cache_hit_tokens:tokens.cacheRead,
+    completion_tokens:tokens.output
+  }:undefined;
+  return {status,usage,reason:reply?.stopReason,content:reply?.content?.filter(c=>c.type==='text').map(c=>c.text).join('')};
 }

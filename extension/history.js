@@ -25,8 +25,7 @@ function thumbnail(id) {
 }
 const checked=new Set(), directions=new Map(), selectionOrder=new Map();
 let selecting=false,visibleIds=[],batchBusy=false,orderByUser=false;
-const sameLanguage=s=>selectedSource(s.sourceLanguage)===canonicalLanguage(s.language);
-const unfinished=s=>!sameLanguage(s) && (!s.complete || s.done<s.total);
+const unfinished=s=>supportedDirection(s) && (!s.complete || s.done<s.total);
 function paintBatch() {
   const count=checked.size;
   const toggle=$('#toggleSelect'),all=$('#selectAll'),download=$('#downloadSelected');
@@ -127,9 +126,9 @@ function lineKey(id,row) {return JSON.stringify([id,row.start,row.text]);}
 function paintRetry(section,key) {
   const button=section.querySelector('.retryLine');
   const busy=retrying.has(key);
-  button.disabled=busy || sameLanguage(data);
+  button.disabled=busy || !supportedDirection(data);
   button.setAttribute('aria-busy',String(busy));
-  button.title=busy?'正在重新翻译':sameLanguage(data)?'原文与译文语言相同':'重新翻译这一句';
+  button.title=busy?'正在重新翻译':!supportedDirection(data)?'仅支持英文到简体中文':'重新翻译这一句';
   section.querySelector('output').textContent=lineErrors.get(key)||'';
 }
 async function retryLine(id,row,key,section) {
@@ -205,7 +204,7 @@ async function render() {
   }
   if (!groups.has(selected)) {selected=groups.keys().next().value;choice=null;}
   const variants=groups.get(selected)||[];
-  const current=variants.find(s=>variant(s)===choice)||variants[0];
+  const current=variants.find(s=>variant(s)===choice)||variants.find(supportedDirection)||variants[0];
   if (current) directions.set(selected,variant(current));
   drawVideos(groups,current);
   if (!current) {
@@ -227,12 +226,14 @@ async function render() {
   catch { if (ticket===version) {last='';$('#notice').textContent='读取失败，请重试';} return; }
   if (ticket!==version || !next) return;
   data=next;
+  renderUsage(next.usage);
   paintManual();
   $('article').hidden=false;
   $('#empty').hidden=true;
   $('#meta h2').textContent=data.title||selected;
   $('#watch').href=watchURL(selected);
   $('#variant').replaceChildren(...variants.map(s=>new Option(directionLabel(s),variant(s))));
+  $('#variant').disabled=variants.length===1;
   $('#variant').value=choice;
   fitDirection($('#variant'));
   $('#variant').dataset.options=options;
@@ -311,7 +312,7 @@ let jobs=[];
 const changing=new Set();
 // Both buttons use the same cue-weighted calculation. The detail scope has one direction.
 function paintTask(button,list,tasks,sidebar=false) {
-  const valid=list.filter(s=>!sameLanguage(s));
+  const valid=list.filter(s=>supportedDirection(s));
   const active=valid.some(s=>tasks.has(variant(s)) && !tasks.get(variant(s)).error);
   const pending=valid.some(s=>unfinished(s) && (!tasks.has(variant(s)) || tasks.get(variant(s)).error));
   const blocked=!valid.length;
@@ -323,8 +324,8 @@ function paintTask(button,list,tasks,sidebar=false) {
   const known=valid.every(s=>s.complete);
   const pct=known && total?100*count/total:0;
   const error=valid.filter(unfinished).map(s=>tasks.get(variant(s))?.error).find(Boolean);
-  const label=blocked?'原文与译文语言相同':stop?'停止下载':done?'已全部翻译':'全速下载';
-  const scope=sidebar?'所有翻译方向':list.length?directionLabel(list[0]):'';
+  const label=blocked?'仅支持英文到简体中文':stop?'停止下载':done?'已全部翻译':'全速下载';
+  const scope=sidebar?'英文 → 简体中文':list.length?directionLabel(list[0]):'';
   button.dataset.state=state;
   button.dataset.progress=String(pct>0);
   button.dataset.unknown=String(!known);
@@ -334,7 +335,7 @@ function paintTask(button,list,tasks,sidebar=false) {
   button.setAttribute('aria-label',button.title+(sidebar?' · '+(list[0].title||list[0].videoId):''));
   button.querySelector('.arc').style.strokeDashoffset=String(100-pct);
   if (!sidebar) {
-    $('#manualNotice').textContent=error||'';
+    $('#manualNotice').textContent=blocked?'旧版记录，仅供查看':error||'';
     return;
   }
   const videoId=list[0].videoId;
@@ -391,7 +392,7 @@ async function batchAction(action,videoId) {
     if (!confirm('永久删除所选 '+ids.length+' 个视频的全部记录？所有语言的原文、译文和进度都会删除，无法恢复。相关翻译将停止。')) return;
   } else {
     if (!targets.length) return;
-    if (action==='start' && (!videoId || targets.length>1) && !confirm('全速下载所选 '+ids.length+' 个视频中尚未完成的 '+targets.length+' 组翻译？包括所有已有翻译方向，只补缺失的译文，将使用 DeepSeek 额度。')) return;
+    if (action==='start' && (!videoId || targets.length>1) && !confirm('补齐 '+targets.length+' 个视频中缺失的英文到简体中文译文？将使用 DeepSeek 额度。')) return;
   }
   batchBusy=true;
   paintManual();
@@ -452,3 +453,19 @@ void checkTranslationWorker();
 refresh();
 setInterval(()=>{if (!document.hidden) refresh();},2000);
 document.addEventListener('visibilitychange',()=>{if (!document.hidden) refresh();});
+
+function renderUsage(usage) {
+  const {requests=0,reported=0,input=0,output=0,hits=0,ms=0}=usage||{};
+  const total=n=>n.toLocaleString('zh-CN');
+  $('#usage summary').textContent='用量 · '+(reported?total(input+output)+' Tokens':'暂无 Token 数据');
+  const fields=[];
+  if (reported) {
+    // DeepSeek Flash, CNY per million tokens, off-peak to peak.
+    const cost=(hits*0.02+(input-hits)+output*4)/1e6;
+    fields.push('输入 '+total(input),'输出 '+total(output),'缓存命中率 '+(input?(hits/input*100).toFixed(1)+'%':'—'),
+      '估算费用 ¥'+cost.toFixed(6)+'–'+(cost*2).toFixed(6));
+  }
+  if (requests) fields.push('请求 '+requests+' 次','平均耗时 '+(ms/requests/1000).toFixed(2)+' 秒');
+  if (reported<requests) fields.push((requests-reported)+' 次未返回用量');
+  $('#usageDetails').textContent=fields.join('　')||'从新版首次请求开始统计';
+}

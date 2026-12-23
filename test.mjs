@@ -216,7 +216,7 @@ console.log('Wake, lost messages, manual restart and deletion pause PASS');
 let saved = {}, closed = 0;
 const opened=[];
 const popupChrome = {
-  runtime:{getURL:path=>'extension://'+path,sendMessage:async msg=>msg.type==='engine-status'?{pi:true}:{ok:opened.length>0}},
+  runtime:{getURL:path=>'extension://'+path,sendMessage:async ()=>({ok:opened.length>0})},
   tabs:{create:async opts=>opened.push(opts)},
   storage:{session:{get:async()=>({})},onChanged:{addListener(){}},local:{get:async defaults=>({...defaults,...saved}),set:async data=>{Object.assign(saved,data);}}}
 };
@@ -230,7 +230,7 @@ async function popup(){
   const context=vm.createContext({devicePixelRatio:2,chrome:popupChrome,window:{close(){closed++;}},document:{
     querySelector:get,getElementById:get,createElement:element
   }});
-  vm.runInContext(read('cache.js')+'\n'+read('settings.js')+'\n'+read('sizing.js')+'\n'+read('popup.js'),context);
+  vm.runInContext(read('semantic.js')+'\n'+read('cache.js')+'\n'+read('settings.js')+'\n'+read('sizing.js')+'\n'+read('popup.js'),context);
   await flush();
   vm.runInContext("openTranslations=async()=>({});transaction=async()=>null;loadPreferences()",context);
   await flush();
@@ -253,8 +253,8 @@ for (const track of ['live','en|asr|||','en||English CC||','native:en:English'])
 }
 const panel = await popup();
 assert.equal(panel.enabled.checked,false);
-assert.equal(panel.sourceLanguage.value,'English');
-assert.equal(panel.language.value,'简体中文');
+assert.doesNotMatch(read('popup.html'),/id="(sourceLanguage|language)"/);
+assert.match(read('popup.html'),/英文.*简体中文/);
 assert.equal(panel.resetStyle.hidden,true);
 panel.layoutTab.onclick();
 assert.equal(panel.offsetPx.value,20);
@@ -268,51 +268,20 @@ assert.equal(panel.resetLayout.hidden,true);
 panel.styleTab.onclick();
 assert.deepEqual(saved,{offsetPx:20});
 assert.ok(!read('popup.html').includes('id="save"'));
-assert.equal(panel.contextCount.value,15);
-panel.contextCount.value='12';
-await panel.contextCount.oninput();
-assert.equal(saved.contextCount,12);
-assert.equal(panel.includeTranslations.checked,true);
-panel.includeTranslations.checked=false;
-await panel.includeTranslations.onchange();
-assert.equal(saved.includeTranslations,false);
-panel.contextEnabled.checked=false;
-await panel.contextEnabled.onchange();
-assert.equal(panel.includeTranslations.disabled,true);
-assert.equal(saved.contextCount,12);
-assert.equal(saved.contextEnabled,false);
+assert.equal(panel.contextGlobal.checked,true);
+panel.contextNone.checked=true;
+await panel.contextNone.onchange();
+assert.equal(saved.contextMode,'none');
 assert.equal(panel.translationSample.textContent,'起风了。');
 panel.enabled.checked=true;
 await panel.enabled.onchange();
-panel.language.value='English';
-await panel.language.onchange();
-assert.equal(panel.enabled.disabled,true);
-assert.equal(panel.enabled.checked,false);
-assert.equal(saved.enabled,false);
-saved.enabled=true;
-saved.sourceLanguage='英文';
+assert.equal(saved.enabled,true);
+saved.sourceLanguage='日本語';
+saved.language='한국어';
 const previous=await popup();
-assert.equal(previous.enabled.disabled,true);
-assert.equal(previous.enabled.checked,false);
-assert.equal(saved.enabled,false);
-assert.equal(panel.sourceSample.textContent,"It's windy.");
-assert.equal(panel.translationSample.textContent,"It's windy.");
-assert.equal(panel.sourceLanguage.value,'English');
-panel.sourceLanguage.value='日本語';
-await panel.sourceLanguage.onchange();
-assert.equal(panel.enabled.disabled,false);
-assert.equal(panel.enabled.checked,false);
-panel.enabled.checked=true;
-await panel.enabled.onchange();
-panel.sourceLanguage.value='English';
-await panel.sourceLanguage.onchange();
-assert.equal(panel.enabled.disabled,true);
-assert.equal(saved.enabled,false);
-panel.sourceLanguage.value='日本語';
-await panel.sourceLanguage.onchange();
-assert.equal(panel.sourceSample.textContent,'風が吹いてきた。');
-panel.language.value='简体中文';
-panel.language.onchange();
+assert.equal(previous.enabled.checked,true);
+assert.equal(previous.sourceSample.textContent,"It's windy.");
+assert.equal(previous.translationSample.textContent,'起风了。');
 assert.equal(panel.translationColor.value,'#fab319');
 assert.equal(panel.translationSample.style.color,'#fab319');
 panel.translationColor.value='#ffbb00';
@@ -336,11 +305,10 @@ panel.translationSize.value='27';
 await panel.translationSize.onchange();
 panel.order.value='sourceFirst';
 await panel.order.onchange();
-assert.equal(panel.preload.checked,true);
-assert.equal(panel.countValue.textContent,'后面 20 条');
-panel.preloadCount.value='37';
-panel.preloadCount.oninput();
-assert.equal(panel.countValue.textContent,'后面 37 条');
+assert.equal(panel.preloadLocal.checked,true);
+panel.preloadOff.checked=true;
+await panel.preloadOff.onchange();
+assert.equal(saved.preloadMode,'off');
 assert.equal(panel.alphaValue.textContent,'50%');
 panel.backgroundAlpha.value='0.35';
 panel.backgroundAlpha.oninput();
@@ -356,14 +324,11 @@ assert.equal(saved.enabled,true);
 
 assert.equal(closed,0);
 const restored=await popup();
-assert.equal(restored.contextValue.textContent,'前后各 12 条');
-assert.equal(restored.contextCount.disabled,true);
-restored.contextEnabled.checked=true;
-await restored.contextEnabled.onchange();
-assert.equal(restored.includeTranslations.checked,false);
-assert.equal(restored.includeTranslations.disabled,false);
-assert.equal(saved.contextCount,12);
-assert.equal(restored.sourceLanguage.value,'日本語');
+assert.equal(restored.contextNone.checked,true);
+restored.contextGlobal.checked=true;
+await restored.contextGlobal.onchange();
+assert.equal(saved.contextMode,'global');
+assert.equal(restored.sourceSample.textContent,"It's windy.");
 assert.equal(restored.translationFont.value,'Songti SC');
 assert.equal(restored.sourceFont.value,'@custom');
 assert.equal(restored.sourceCustom.value,'Courier New');
@@ -371,97 +336,31 @@ assert.equal(restored.sourceCustom.hidden,false);
 assert.equal(restored.sourceSize.value,'17');
 assert.equal(restored.translationSize.value,'27');
 assert.equal(restored.order.value,'sourceFirst');
-assert.equal(restored.preload.checked,true);
-assert.equal(saved.preloadCount,37);
-assert.equal(restored.countValue.textContent,'后面 37 条');
-restored.preload.checked=false;
-await restored.preload.onchange();
-assert.equal(saved.preload,false);
-assert.equal(saved.preloadCount,37);
-const off=await popup();
-assert.equal(off.countValue.textContent,'后面 37 条');
-assert.equal(off.preloadCount.disabled,true);
-off.preload.checked=true;
-await off.preload.onchange();
-assert.equal(saved.preload,true);
-assert.equal(saved.preloadCount,37);
-assert.equal(off.fullSpeed.checked,false);
-off.preload.checked=false;
-await off.preload.onchange();
-off.fullSpeed.checked=true;
-await off.fullSpeed.onchange();
-assert.equal(saved.fullSpeed,true);
-assert.equal(saved.preload,true);
-assert.equal(off.preloadCount.disabled,true);
-assert.equal(off.countValue.textContent,'全部');
-const fullPanel=await popup();
-assert.equal(fullPanel.fullSpeed.checked,true);
-fullPanel.fullSpeed.checked=false;
-await fullPanel.fullSpeed.onchange();
-assert.equal(fullPanel.countValue.textContent,'后面 37 条');
-assert.equal(fullPanel.preloadCount.disabled,false);
-fullPanel.fullSpeed.checked=true;
-await fullPanel.fullSpeed.onchange();
-fullPanel.preload.checked=false;
-await fullPanel.preload.onchange();
-assert.equal(saved.fullSpeed,false);
-assert.equal(saved.preload,false);
+assert.equal(restored.preloadOff.checked,true);
 const prior=saved;
+saved={contextMode:'local'};
+assert.equal((await popup()).contextLocal.checked,true);
+for (const preloadMode of ['few','many']) {
+  saved={preloadMode,preload:false};
+  assert.equal((await popup()).preloadLocal.checked,true);
+}
 saved={preloadCount:0,preload:false,contextCount:0};
 const legacy=await popup();
-assert.equal(legacy.preload.checked,false);
-assert.equal(legacy.contextEnabled.checked,false);
-assert.equal(legacy.contextCount.value,15);
-assert.equal(legacy.preloadCount.value,20);
-saved={fullSpeed:true,preload:true,preloadCount:37,contextEnabled:false,contextCount:12,includeTranslations:false,keyVersion:123,enabled:true,offsetPx:45};
+assert.equal(legacy.contextNone.checked,true);
+assert.equal(legacy.preloadOff.checked,true);
+saved={fullSpeed:true,preload:true,preloadCount:37,contextEnabled:false,contextCount:12,keyVersion:123};
 const ai=await popup();
+assert.equal(ai.preloadFull.checked,true);
 ai.key.value='fixture-key';
-assert.equal(ai.resetAI.hidden,true);
 ai.moreTab.onclick();
 assert.equal(ai.resetAI.hidden,false);
 await ai.resetAI.onclick();
 assert.equal(ai.key.value,'fixture-key');
 assert.equal(ai.resetAI.hidden,true);
-assert.equal(ai.contextValue.textContent,'前后各 15 条');
-assert.equal(ai.countValue.textContent,'后面 20 条');
-assert.equal(ai.preloadCount.disabled,false);
-assert.equal(ai.includeTranslations.disabled,false);
-assert.deepEqual(saved,{fullSpeed:false,preload:true,preloadCount:20,contextEnabled:true,contextCount:15,includeTranslations:true,keyVersion:123,enabled:true,offsetPx:45});
-ai.includeTranslations.checked=false;
-await ai.includeTranslations.onchange();
-assert.equal(ai.resetAI.hidden,false);
-ai.layoutTab.onclick();
-assert.equal(ai.resetAI.hidden,true);
-ai.moreTab.onclick();
-assert.equal(ai.resetAI.hidden,false);
-ai.includeTranslations.checked=true;
-await ai.includeTranslations.onchange();
-assert.equal(ai.resetAI.hidden,true);
-assert.equal(ai.modeStandard.checked,true);
-assert.equal(ai.engineNative.checked,true);
-assert.equal(ai.enginePi.checked,false);
-assert.equal(ai.enginePi.disabled,false);
-ai.enginePi.checked=true;
-await ai.enginePi.onchange();
-assert.equal(saved.translationEngine,'pi');
-ai.modeSkills.checked=true;
-await ai.modeSkills.onchange();
-assert.equal(saved.translationMode,'skills');
-const alternate=await popup();
-assert.equal(alternate.modeSkills.checked,true);
-assert.equal(alternate.enginePi.checked,true);
-assert.equal(alternate.engineNative.checked,false);
-assert.equal(alternate.modeStandard.checked,false);
-alternate.modeMinimal.checked=true;
-await alternate.modeMinimal.onchange();
-await alternate.resetAI.onclick();
-assert.equal(saved.translationMode,'minimal');
-assert.equal(saved.translationEngine,'pi');
-saved.translationEngine='unknown';
-assert.equal((await popup()).engineNative.checked,true);
-assert.equal((await popup()).modeMinimal.checked,true);
-saved.translationMode='unknown';
-assert.equal((await popup()).modeStandard.checked,true);
+assert.equal(ai.contextGlobal.checked,true);
+assert.equal(ai.preloadLocal.checked,true);
+assert.equal(saved.keyVersion,123);
+assert.doesNotMatch(read('popup.html'),/translationEngine|translationMode/);
 saved=prior;
 assert.equal(restored.alphaValue.textContent,'35%');
 assert.equal(restored.widthRow.hidden,true);
@@ -532,7 +431,7 @@ popupChrome.storage.local.set=async()=>{throw Error('write failed');};
 await restored.backgroundAlpha.oninput();
 assert.equal(closed,2);
 assert.match(restored.error.textContent,/保存失败/);
-assert.equal(reopened.sourceSample.textContent,'行こう');
+assert.equal(reopened.sourceSample.textContent,'Go!');
 let reportWidth,lastPreview;
 popupChrome.tabs.query=async()=>[{id:42}];
 popupChrome.tabs.connect=()=>({onDisconnect:{addListener(){}},onMessage:{addListener(fn){reportWidth=fn;}},
@@ -782,30 +681,49 @@ console.log('Timeline, prefetch, seek, full speed and fallback PASS');
 
 
 const model=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\n({promptRows,translateRows,parseTranslations})',{
-  AbortSignal,fetch:async (url,options)=>{
-    assert.equal(url,'https://api.deepseek.com/chat/completions');
-    assert.equal(options.headers.Authorization,'Bearer fake');
-    const payload=JSON.parse(options.body);
+  AbortSignal,CCPi:{translate:async payload=>{
+    assert.equal(payload.key,'fake');
     assert.match(payload.messages[0].content,/from English into 简体中文/);
     const input=JSON.parse(payload.messages[1].content);
     assert.deepEqual(input.reference.map(c=>c.id),[1,2,5,6]);
     const translations=input.groups.flatMap(g=>g.cues.map(({id})=>({id,text:'译'+id})));
-    return {ok:true,json:async()=>({choices:[{message:{content:JSON.stringify({translations})}}]})};
-  }
+    return {reason:'stop',content:JSON.stringify({translations})};
+  }}
 });
 const refs=[{text:'one',translation:'一'},{text:'two'},{text:'three',translation:'三'}];
-assert.equal(model.promptRows(refs,[1],1,true).reference[0].translation,'一');
+assert.equal(model.promptRows(refs,[1],1).reference[0].translation,undefined);
 assert.ok(model.promptRows(refs,[1],1,false).reference.every(r=>r.text && !('translation' in r)));
 assert.equal(model.promptRows(rows,[0],15).reference.length,15);
 assert.equal(model.promptRows(rows,[79],15).reference.length,15);
 assert.equal(model.promptRows(rows,[20,21],0).reference.length,0);
 assert.equal((await model.translateRows('fake','简体中文',rows,[3,4],2,'English')).get(3),'译3');
+const fullRows=Array.from({length:120},(_,i)=>({text:'London '+i,translation:'旧译文'}));
+assert.equal(model.promptRows(fullRows,[60],50).reference.length,100);
+const captured=[];
+const checkContext=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,CCPi:{translate:async({messages})=>{
+  assert.ok(!JSON.stringify(messages).includes('旧译文'));
+  captured.push(messages);
+  const task=JSON.parse(messages.at(-1).content);
+  const id=task.groups[0].cues[0].id;
+  const content=JSON.stringify({translations:[{id,text:'译文'}],terms:[{source:'London',kind:'place',translation:'伦敦'},{source:'不存在',kind:'name'}]});
+  return {reason:'stop',content};}
+}});
+const hints={terms:[],onTerms(terms){this.terms=terms;}};
+for(const [i,count] of [[60,'global'],[70,'global'],[11,0]]) {
+  await checkContext('fake','简体中文',fullRows,[i],count,'English',undefined,hints);
+}
+assert.deepEqual(JSON.parse(captured[0][1].content).reference,fullRows.map(r=>r.text));
+assert.deepEqual(captured[0].slice(0,2),captured[1].slice(0,2));
+assert.deepEqual(JSON.parse(captured[1][2].content).terms,[{source:'London',kind:'place'}]);
+assert.equal(JSON.parse(captured[2][1].content).terms,undefined);
+assert.deepEqual(JSON.parse(captured[2][1].content).reference,[]);
+await assert.rejects(checkContext('fake','简体中文',fullRows,[1,2],0),/只能翻译一条/);
 const unusual='he said "hello"\nC:\\folder {test}';
 let reason='stop';
-const probe=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,fetch:async(url,options)=>{
-  assert.equal(JSON.parse(JSON.parse(options.body).messages[1].content).groups[0].cues[0].text,unusual);
-  return {ok:true,json:async()=>({choices:[{finish_reason:reason,message:{content:'{"translations":[{"id":0,"text":"成功"}]}'}}]})};
-}});
+const probe=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal,CCPi:{translate:async({messages})=>{
+  assert.equal(JSON.parse(messages[1].content).groups[0].cues[0].text,unusual);
+  return {reason,content:'{"translations":[{"id":0,"text":"成功"}]}'};
+}}});
 const probeCall=()=>probe('fake','简体中文',[{text:unusual}],[0],0);
 assert.equal((await probeCall()).get(0),'成功');
 reason='length';
@@ -826,7 +744,7 @@ let icon,activate;
 const storageListeners=[];
 const injected=[];
 const record=async options=>options.files.forEach(file=>injected.push([options.target.tabId,file]));
-vm.runInNewContext(read('worker.js'),{importScripts(){},chrome:{
+vm.runInNewContext(read('semantic.js')+'\n'+read('worker.js'),{importScripts(){},chrome:{
   storage:{local:{get:async()=>({enabled:true})},onChanged:{addListener(fn){storageListeners.push(fn);}}},
   runtime:{onMessage:{addListener(){}},onInstalled:{addListener(){}},onStartup:{addListener(){}}},
   windows:{onFocusChanged:{addListener(){}}},
@@ -865,9 +783,8 @@ const exampleTranslations=['我真正想做的','是创造一个世界','让玩�
   '我认为这款游戏','如此成功的原因','在于它的关卡设计。','而这就是','我今天想谈的内容。'];
 let modelCalls=[],replyMode='valid';
 const semanticTest=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+
- '\n({ccSemantic,translateRows})',{AbortSignal,fetch:async(url,options)=>{
-   const {messages}=JSON.parse(options.body);
-   const input=JSON.parse(messages[1].content);
+ '\n({ccSemantic,translateRows})',{AbortSignal,CCPi:{translate:async({messages})=>{
+    const input=JSON.parse(messages[1].content);
    modelCalls.push({input,messages});
    const translations=input.groups.flatMap(g=>g.cues.map(({id})=>({id,text:exampleTranslations[id]})));
    if (replyMode==='missing' || replyMode==='recover' && modelCalls.length===1) translations.shift();
@@ -876,7 +793,7 @@ const semanticTest=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')
    if (replyMode==='repeat') translations[1].text=translations[0].text+'，继续';
    if (replyMode==='uneven') translations[1].text='这里有一段相当长的字幕，和前面的短句放在一起时阅读速度差异很大。';
    const content=replyMode==='malformed'?'{"translations":':JSON.stringify({translations});
-   return {ok:true,json:async()=>({choices:[{message:{content}}]})};
+   return {reason:'stop',content};}
  }});
 const semanticRun=()=>semanticTest.translateRows('fake','简体中文',exampleRows,allIds,15);
 const alignExample=(ids,block=()=>false,limit=20)=>Array.from(semanticTest.ccSemantic.align(exampleRows,ids,block,limit));
@@ -906,7 +823,7 @@ for (replyMode of ['missing','malformed','recover']) {
   assert.equal(modelCalls[1].messages.length,3);
   if (replyMode!=='malformed') {
     assert.deepEqual(modelCalls[1].input.groups.map(g=>g.group_id),[0]);
-    assert.equal(modelCalls[1].input.reference[0].translation,exampleTranslations[3]);
+    assert.equal(modelCalls[1].input.reference[0].translation,undefined);
   }
 }
 exampleRows[0].end=1000;
@@ -914,18 +831,13 @@ assert.deepEqual(alignExample([0]),[0]);
 console.log('Sentence grouping, metadata, single retry, partial recovery and cache boundaries PASS');
 
 replyMode='valid';
-const modePrompts=new Map();
-for (const mode of ['standard','skills','minimal','unknown']) {
-  modelCalls=[];
-  await semanticTest.translateRows('fake','简体中文',exampleRows,allIds,15,'English',undefined,true,mode);
-  assert.equal(modelCalls.length,1);
-  const {input,messages}=modelCalls[0];
-  assert.deepEqual(input.groups.flatMap(g=>g.cues.map(c=>c.id)),allIds);
-  assert.match(messages[0].content,/required_lines/);
-  modePrompts.set(mode,messages[0].content);
-}
-assert.equal(new Set(modePrompts.values()).size,3);
-assert.equal(modePrompts.get('standard'),modePrompts.get('unknown'));
-assert.match(modePrompts.get('skills'),/literal identifiers/);
-assert.ok(modePrompts.get('minimal').length<modePrompts.get('standard').length);
-console.log('AI strategy selection, persistence, fallback and prompt dispatch PASS');
+modelCalls=[];
+await semanticRun();
+assert.equal(modelCalls.length,1);
+const skillPrompt=modelCalls[0].messages[0].content;
+assert.match(skillPrompt,/literal identifiers/);
+assert.match(skillPrompt,/original cues/);
+assert.match(skillPrompt,/required_lines/);
+const missingSDK=vm.runInNewContext(read('semantic.js')+'\n'+read('skills.js')+'\n'+read('model.js')+'\ntranslateRows',{AbortSignal});
+await assert.rejects(missingSDK('fake','简体中文',exampleRows,[0],0),/Pi SDK 未加载/);
+console.log('Pi-only translation with both subtitle skills PASS');

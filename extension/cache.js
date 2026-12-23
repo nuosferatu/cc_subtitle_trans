@@ -1,3 +1,9 @@
+const fixedDirection=Object.freeze({sourceLanguage:'English',language:'简体中文'});
+function supportedDirection(s) {
+  return selectedSource(s.sourceLanguage)===fixedDirection.sourceLanguage &&
+    canonicalLanguage(s.language)===fixedDirection.language;
+}
+// Retain legacy labels and keys for viewing and deleting previous translations.
 const languageNames={English:'英文','简体中文':'简体中文','繁體中文':'繁体中文','日本語':'日文','한국어':'韩文'};
 function canonicalLanguage(value) {
   return ({英文:'English',英语:'English',en:'English',繁体中文:'繁體中文',日文:'日本語',日语:'日本語',韩文:'한국어',韩语:'한국어',ja:'日本語',ko:'한국어',zh:'简体中文','zh-Hant':'繁體中文','zh-Hans':'简体中文'})[value]||value;
@@ -60,7 +66,7 @@ function combineSessions(a,b) {
     else append({...row,screen:true});
   }
   const primary=newer.complete?newer:older.complete?older:newer;
-  return {...primary,updated:newer.updated,
+  return {...primary,usage:newer.usage??older.usage,terms:newer.terms??older.terms,updated:newer.updated,
     title:newer.title && newer.title!==newer.videoId?newer.title:older.title,
     rows:rows.sort((x,y)=>x.start-y.start)};
 }
@@ -152,7 +158,7 @@ function sessionKey({videoId,language,sourceLanguage}) {
   return [videoId,'',canonicalLanguage(language),selectedSource(sourceLanguage)];
 }
 function writeSession(data,index,session) {
-  const {rows,...meta}=session;
+  const {rows,terms,...meta}=session;
   const key=sessionKey(meta);
   data.put(session,key);
   index.put({...meta,total:rows.length,done:rows.filter(c=>c.translation).length},key);

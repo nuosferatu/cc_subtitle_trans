@@ -45,5 +45,22 @@ var ccSemantic = globalThis.ccSemantic || (() => {
     }
     return result;
   }
-  return {groups,align};
+  // Read legacy switches without overwriting a user's existing preferences.
+  const defaults={contextMode:null,preloadMode:null,contextEnabled:null,contextCount:null,preload:true,preloadCount:20,fullSpeed:false};
+  function preferences(s) {
+    const contextMode=['none','local','global'].includes(s.contextMode)?s.contextMode:
+      s.contextEnabled===false || s.contextCount===0?'none':
+      s.contextEnabled===true || s.contextCount>0?'local':'global';
+    const preloadMode=['off','local','full'].includes(s.preloadMode)?s.preloadMode:
+      ['few','many'].includes(s.preloadMode)?'local':
+      s.preload===false || s.preloadCount===0?'off':s.fullSpeed?'full':'local';
+    return {contextMode,preloadMode};
+  }
+  // Screen-only captions can lack a language tag. Prefer the effective track language.
+  function englishTrack(track='') {
+    const [source,,,translated]=track.split('|');
+    const code=translated || (source.startsWith('native:')?source.split(':')[1]:source);
+    return !code || code==='live' || /^en(?:-|$)/i.test(code);
+  }
+  return {groups,align,defaults,preferences,englishTrack};
 })();

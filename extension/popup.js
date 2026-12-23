@@ -12,11 +12,11 @@ async function persist(patch) {
   }
 }
 
-const defaults = {enabled:false,sourceLanguage:'English',language:'简体中文',
+const defaults = {enabled:false,
   widthMode:'auto',widthPercent:80,positionEdge:'bottom',offsetPx:20,avoidControls:true,
   translationColor:'#fab319',sourceColor:'#dedede',order:'translationFirst',
   translationFont:'',sourceFont:'',translationSize:'auto',sourceSize:'auto',backgroundAlpha:0.5};
-const controls = ['sourceLanguage','language','translationColor','sourceColor','order','translationSize','sourceSize',
+const controls = ['translationColor','sourceColor','order','translationSize','sourceSize',
   'backgroundAlpha','widthMode','widthPercent','positionEdge','offsetPx'];
 const fonts = [
   ['','系统默认'],['PingFang SC','苹方'],['Songti SC','宋体'],['Heiti SC','黑体'],
@@ -25,13 +25,6 @@ const fonts = [
   ['@custom','自定义…']
 ];
 const rows = ['translation','source'];
-const samples = {
-  '简体中文':'起风了。', '繁體中文':'起風了。', English:"It's windy.",
-  '日本語':'風が吹いてきた。', '한국어':'바람이 불어요.'
-};
-const compactSamples = {
-  '简体中文':'走吧', '繁體中文':'走吧', English:'Go!', '日本語':'行こう', '한국어':'가자'
-};
 function chosenFamily(row) {
   const value = field(row+'Font').value;
   return value === '@custom' ? field(row+'Custom').value.trim() : value;
@@ -70,9 +63,8 @@ function preview() {
   const box = field('preview');
   box.style.zoom=String(pixelRatio);
   box.style.fontSize=auto.translation+'px';
-  const language = field('language').value;
-  field('translationSample').textContent = samples[language];
-  field('sourceSample').textContent = samples[field('sourceLanguage').value];
+  field('translationSample').textContent='起风了。';
+  field('sourceSample').textContent="It's windy.";
   box.style.flexDirection = field('order').value === 'sourceFirst' ? 'column-reverse' : 'column';
   box.style.backgroundColor = 'rgba(0, 0, 0, '+field('backgroundAlpha').value+')';
   for (const row of rows) {
@@ -90,8 +82,8 @@ function preview() {
   box.style.width=manual?field('widthPercent').value+'%':'max-content';
   box.style.maxWidth=manual?'100%':'90%';
   if (box.offsetHeight*pixelRatio>168) {
-    field('translationSample').textContent=compactSamples[language];
-    field('sourceSample').textContent=compactSamples[field('sourceLanguage').value];
+    field('translationSample').textContent='走吧';
+    field('sourceSample').textContent='Go!';
   }
 }
 const segments=['widthMode','positionEdge','order'];
@@ -198,24 +190,16 @@ function setupFont(row,value) {
     return persist({[row+'Font']:chosenFamily(row)});
   };
 }
-function syncTranslationSwitch() {
-  const toggle=field('enabled');
-  toggle.disabled=field('sourceLanguage').value===field('language').value;
-  if (toggle.disabled) toggle.checked=false;
-  toggle.title=toggle.disabled?'原文与译文语言相同':'';
-  return toggle.disabled;
-}
 function showAlpha() {
   paintRange('backgroundAlpha');
   field('alphaValue').textContent = Math.round(Number(field('backgroundAlpha').value)*100)+'%';
 }
-for (const id of ['sourceLanguage','language','order','sourceSize','translationSize','sourceColor','translationColor','backgroundAlpha']) {
+for (const id of ['order','sourceSize','translationSize','sourceColor','translationColor','backgroundAlpha']) {
   const input = field(id);
   const event = id.endsWith('Color') || id==='backgroundAlpha' ? 'oninput' : 'onchange';
   input[event] = () => {
     if (id==='backgroundAlpha') showAlpha();
     const patch={[id]:id==='backgroundAlpha' ? Number(input.value) : input.value};
-    if ((id==='sourceLanguage' || id==='language') && syncTranslationSwitch()) patch.enabled=false;
     preview();
     return persist(patch);
   };
@@ -232,13 +216,10 @@ field('enabled').onchange=()=>persist({enabled:field('enabled').checked});
 chrome.storage.local.get(defaults).then(showSettings)
   .catch(()=>{output.textContent='无法读取设置，请重新打开插件';});
 function showSettings(s) {
-  s.sourceLanguage=selectedSource(s.sourceLanguage);
-  s.language=canonicalLanguage(s.language);
   s.widthPercent=Math.max(40,Math.min(90,s.widthPercent));
   field('enabled').checked = s.enabled;
   field('avoidControls').checked=s.avoidControls;
   for (const id of controls) field(id).value=s[id];
-  if (syncTranslationSwitch() && s.enabled) void persist({enabled:false});
   for (const row of rows) setupFont(row,s[row+'Font']);
   for (const id of segments) highlight(id);
   tab('styleTab');

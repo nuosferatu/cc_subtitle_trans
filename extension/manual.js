@@ -37,7 +37,7 @@ async function manualCommand({type,id}) {
   if (!Array.isArray(key) || !validId(key[0]) || clearingJob(key[0],id)) return {error:'无效记录'};
   const record=await readSession(key);
   if (!record || clearingJob(key[0],id) || JSON.stringify(sessionKey(record))!==id) return {error:'记录不存在'};
-  if (selectedSource(record.sourceLanguage)===canonicalLanguage(record.language)) return {error:'原文与译文语言相同'};
+  if (!supportedDirection(record)) return {error:'仅支持英文到简体中文'};
   if (!manual.has(id) || manual.get(id).error) manual.set(id,{id,key,limit:current?.limit||40});
   await persistJobs();
   void pumpManual();
@@ -58,7 +58,7 @@ async function historyBatch({action,items}) {
       if (!targets.delete(id) || (s.complete && s.done===s.total)) continue;
       const current=manual.get(id);
       if (current && !current.error) continue;
-      if (clearingJob(s.videoId,id) || selectedSource(s.sourceLanguage)===canonicalLanguage(s.language)) {
+      if (clearingJob(s.videoId,id) || !supportedDirection(s)) {
         failed++;
         continue;
       }
@@ -77,9 +77,8 @@ async function recoverTimeline(job,record) {
   for (const s of others) {
     const session=await readSession(sessionKey(s));
     const rows=session?.rows.filter(validCue);
-    if (rows?.length) return {rows,track:s.track};
+    if (rows?.length && ccSemantic.englishTrack(s.track)) return {rows,track:s.track};
   }
-  const lang={English:'en','简体中文':'zh','繁體中文':'zh-Hant','日本語':'ja','한국어':'ko'}[sourceLanguage];
   const tabs=await chrome.tabs.query({url:'https://www.youtube.com/*'});
   for (const tab of tabs) {
     if (manual.get(job.id)!==job) return;
@@ -87,8 +86,8 @@ async function recoverTimeline(job,record) {
     const url=new URL(tab.url);
     if ((url.searchParams.get('v')||url.pathname.split('/')[2])!==videoId) continue;
     try {
-      const track=await chrome.tabs.sendMessage(tab.id,{type:'cc-timeline',videoId,lang});
-      if (track?.videoId===videoId && typeof track.track==='string' && track.rows?.length &&
+      const track=await chrome.tabs.sendMessage(tab.id,{type:'cc-timeline',videoId,lang:'en'});
+      if (track?.videoId===videoId && typeof track.track==='string' && ccSemantic.englishTrack(track.track) && track.rows?.length &&
           track.rows.length<=50000 && track.rows.every(validCue)) return track;
     } catch { /* Try another matching tab. */ }
   }
@@ -97,7 +96,7 @@ async function manualStep(job) {
   const stale=()=>manual.get(job.id)!==job || clearingJob(job.key[0],job.id);
   const settings=await chrome.storage.local.get(translationOptions);
   const snapshot=await readSession(job.key);
-  if (!snapshot || stale()) return true;
+  if (!snapshot || !supportedDirection(snapshot) || stale()) return true;
   let timeline;
   if (!snapshot.complete) {
     const cancelled=new Promise(resolve=>{job.cancel=resolve;});
@@ -137,7 +136,8 @@ async function manualStep(job) {
       indices.push(i);
     }
     if (!indices.length) return {wait};
-    const batch=job.limit<40 ? indices : ccSemantic.align(session.rows,indices,i=>{
+    const batch=ccSemantic.preferences(settings).contextMode==='none' ? indices.slice(0,1) :
+      job.limit<40 ? indices : ccSemantic.align(session.rows,indices,i=>{
       const row=session.rows[i];
       return row.translation || job.failed?.has(cueId(row)) || owner(session,row) || deferred.includes(i) && !deferred.includes(indices[0]);
     },40);

@@ -10,16 +10,12 @@
 </div></header>
 <form inert>
 <div class="languages">
-<select aria-label="原文语言" id="sourceLanguage">
-<option value="English">英文</option><option>简体中文</option><option value="繁體中文">繁体中文</option><option value="日本語">日文</option><option value="한국어">韩文</option>
-</select><span data-icon="arrow"></span><select aria-label="译文语言" id="language">
-<option>简体中文</option><option value="繁體中文">繁体中文</option><option value="English">英文</option><option value="日本語">日文</option><option value="한국어">韩文</option>
-</select>
+<strong>英文</strong><span data-icon="arrow"></span><strong>简体中文</strong>
 <label><input id="enabled" type="checkbox" role="switch">开启翻译</label>
 </div>
 <section class="scene" aria-label="字幕预览">
 <div id="preview"><span id="translationSample"></span><span id="sourceSample"></span></div></section>
-<div class="tabs" role="group" aria-label="字幕选项">
+<div class="tabs seg" role="group" aria-label="字幕选项">
 <button type="button" id="styleTab" aria-controls="stylePanel" aria-pressed="true">样式</button>
 <button type="button" id="layoutTab" aria-controls="layout" aria-pressed="false">布局</button>
 <button type="button" id="moreTab" aria-controls="preferences" aria-pressed="false">AI</button>
@@ -55,39 +51,17 @@
 <path class="closed" d="M2 10q10 12 20 0M5 13l-2 3m6-1-1 3.5m7-3.5 1 3.5m3-5.5 2 3"/>
 <path class="open" d="M2 12Q12 -2 22 12Q12 26 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0"/>
 </svg></button></div></div>
-<div class="aiGroup engines" role="radiogroup" aria-labelledby="engineTitle">
-<strong id="engineTitle">翻译引擎</strong>
-<label><input id="engineNative" type="radio" name="translationEngine" value="native" checked>Native<small>直接请求</small></label>
-<label><input id="enginePi" type="radio" name="translationEngine" value="pi">Pi<small id="piInfo">单轮 Agent</small></label>
+<div class="aiGroup preset" role="radiogroup" aria-label="上下文">
+<strong>上下文</strong>
+<label><input type="radio" name="contextMode" id="contextNone" value="none">关闭</label>
+<label><input type="radio" name="contextMode" id="contextLocal" value="local">局部</label>
+<label><input type="radio" name="contextMode" id="contextGlobal" value="global">全部</label>
 </div>
-<div class="aiGroup strategies" role="radiogroup" aria-labelledby="strategyTitle">
-<strong id="strategyTitle">翻译方案</strong>
-<label><input type="radio" name="translationMode" id="modeStandard" value="standard" checked><span>语义编排</span><small>结合时长和原文长度，平衡断句与阅读节奏</small></label>
-<label><input type="radio" name="translationMode" id="modeSkills" value="skills"><span>Skill 规则</span><small>对照前后句修复断句，保持术语和语气一致</small></label>
-<label><input type="radio" name="translationMode" id="modeMinimal" value="minimal"><span>极简提示</span><small>只要求整体翻译和逐条对应，由模型决定断句</small></label>
-<small>新请求使用所选方案。已有译文可在翻译记录中单句重译。</small>
-</div>
-<div class="aiGroup" role="group" aria-label="上下文">
-<div class="row">
-<label>上下文<input type="checkbox" role="switch" id="contextEnabled"></label>
-</div>
-<div class="slider">
-<label for="contextCount">上下文条数</label>
-<input type="range" id="contextCount" min="1" max="50" value="15">
-<span id="contextValue"></span>
-<label title="将上下文中已有的译文一并发送给 AI">含译文<input type="checkbox" role="switch" id="includeTranslations"></label>
-</div>
-</div>
-<div class="aiGroup" role="group" aria-label="预翻译">
-<div class="row">
-<label>预翻译<input type="checkbox" role="switch" id="preload"></label>
-</div>
-<div class="slider">
-<label for="preloadCount">预翻译条数</label>
-<input type="range" id="preloadCount" min="1" max="50" value="20">
-<span id="countValue"></span>
-<label title="从当前句连续翻译至结尾，再补齐前面的缺句。会增加 API 用量。">全速<input type="checkbox" role="switch" id="fullSpeed"></label>
-</div>
+<div class="aiGroup preset" role="radiogroup" aria-label="预翻译">
+<strong>预翻译</strong>
+<label><input type="radio" name="preloadMode" id="preloadOff" value="off">关闭</label>
+<label><input type="radio" name="preloadMode" id="preloadLocal" value="local">局部</label>
+<label><input type="radio" name="preloadMode" id="preloadFull" value="full">全部</label>
 </div>
 <output aria-live="polite"></output>
 </section>
@@ -99,6 +73,7 @@
 </form>
 <script src="ui.js"></script>
 <script src="cache.js"></script>
+<script src="semantic.js"></script>
 <script src="settings.js"></script>
 <script src="sizing.js"></script>
 <script src="popup.js"></script>
